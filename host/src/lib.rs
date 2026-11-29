@@ -1,0 +1,585 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use repose_core::input::{
+    GamepadAxis, GamepadButton, PhysicalKey, PointerButton, PointerEvent, PointerEventKind,
+    PointerKind,
+};
+use repose_core::runtime::Scheduler;
+use repose_core::{Modifier, View};
+use repose_render_wgpu::Callback;
+use repose_ui::{ViewExt, ZStack};
+use web_time::Instant;
+
+mod abi;
+mod assets;
+mod core;
+mod input;
+mod nav;
+mod touch_menu;
+mod ui;
+mod viewport;
+mod window_settings;
+
+use core::{Core, default_core};
+use viewport::{Frame, GameViewport};
+
+const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const MAX_CATCHUP: Duration = Duration::from_millis(250);
+
+struct CoreTouch {
+    id: u64,
+    phase: u32,
+    x: f32,
+    y: f32,
+}
+
+impl CoreTouch {
+    fn new(id: u64, event: PointerEventKind, x: f32, y: f32) -> Option<Self> {
+        let phase = match event {
+            PointerEventKind::Down(_) => 0,
+            PointerEventKind::Move => 1,
+            PointerEventKind::Up(_) => 2,
+            PointerEventKind::Cancel => 3,
+            _ => return None,
+        };
+        Some(Self { id, phase, x, y })
+    }
+}
+
+struct Host {
+    core: Box<dyn Core>,
+    pointer: Option<(f32, f32)>,
+    frame: Arc<Mutex<Frame>>,
+    paused: Rc<Cell<bool>>,
+    render_buffer: Vec<u8>,
+    last: Instant,
+    fps_clock: Instant,
+    fps_frames: u32,
+    fps: f32,
+    intro_started_at: Option<Instant>,
+    rate_clock: Instant,
+    rate_frames: u32,
+    rate_ticks_prev: u64,
+    accumulator: Duration,
+    frame_no: u64,
+    ticks: u64,
+    input: abi::HostInput,
+    focused_prev: bool,
+    prelaunch: bool,
+    ui_assets: Option<ui::Assets>,
+    ui_state: ui::State,
+    prev_keys: HashSet<PhysicalKey>,
+    prev_pad: HashSet<GamepadButton>,
+    prev_stick_direction: i8,
+    key_repeat: std::collections::HashMap<i8, (Instant, Instant)>,
+    pad_repeat: std::collections::HashMap<i8, (Instant, Instant)>,
+    touch_menu: Rc<RefCell<touch_menu::TouchMenuTap>>,
+    touch_fifo: Option<std::fs::File>,
+    injected_pad: HashSet<GamepadButton>,
+    injected_axes: std::collections::HashMap<GamepadAxis, f32>,
+    pending_axis: i8,
+    touch_menu_pending: Rc<Cell<usize>>,
+    core_touches: Rc<RefCell<Vec<CoreTouch>>>,
+    touch_buffer: Vec<u8>,
+}
+
+impl Host {
+    fn new(width: u32, height: u32) -> Self {
+        let mut core = default_core();
+        core.init(width, height);
+        let now = Instant::now();
+        Self {
+            core: Box::new(core),
+            frame: Arc::new(Mutex::new(Frame::default())),
+            paused: Rc::new(Cell::new(false)),
+            pointer: None,
+            render_buffer: Vec::new(),
+            last: now,
+            fps_clock: now,
+            fps_frames: 0,
+            fps: 0.0,
+            intro_started_at: None,
+            rate_clock: now,
+            rate_frames: 0,
+            rate_ticks_prev: 0,
+            accumulator: Duration::ZERO,
+            frame_no: 0,
+            ticks: 0,
+            input: abi::HostInput::default(),
+            focused_prev: true,
+            prelaunch: std::env::var("DUSK_SCREEN")
+                .map(|value| value != "game")
+                .unwrap_or(true),
+            ui_assets: None,
+            ui_state: ui::State::default(),
+            prev_keys: HashSet::new(),
+            prev_pad: HashSet::new(),
+            prev_stick_direction: 0,
+            key_repeat: std::collections::HashMap::new(),
+            pad_repeat: std::collections::HashMap::new(),
+            touch_menu: Rc::default(),
+            touch_fifo: std::env::var_os("DUSK_TOUCH_FIFO")
+                .and_then(|path| {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(0x800)
+                        .open(path)
+                        .ok()
+                }),
+            injected_pad: HashSet::new(),
+            injected_axes: std::collections::HashMap::new(),
+            pending_axis: 0,
+            touch_menu_pending: Rc::default(),
+            core_touches: Rc::default(),
+            touch_buffer: Vec::new(),
+        }
+    }
+
+    fn advance(&mut self, sched: &mut Scheduler) {
+        if self.core.finished() {
+            self.core.shutdown();
+            repame_shell::Quit::default().request();
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).min(MAX_CATCHUP);
+        self.last = now;
+        self.read_touch_fifo(sched);
+        for touch in self.core_touches.borrow_mut().drain(..) {
+            self.core.touch(touch.id, touch.phase, touch.x, touch.y);
+        }
+        self.ui_state.focused.set(sched.window_focused);
+        let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
+        self.input = input::sample(sched, &mut self.pointer, force_focus);
+        input::apply_injected_pad(&mut self.input, &self.injected_pad);
+        self.update_nav(sched);
+
+        if !sched.window_focused && !force_focus {
+            if self.focused_prev {
+                self.core
+                    .tick(&abi::HostInput::default(), TICK.as_secs_f64());
+            }
+            self.accumulator = Duration::ZERO;
+        } else {
+            self.accumulator += dt;
+            while self.accumulator >= TICK {
+                if !self.paused.get() {
+                    self.core.tick(&self.input, TICK.as_secs_f64());
+                    self.ticks += 1;
+                }
+                self.accumulator -= TICK;
+            }
+        }
+        self.focused_prev = sched.window_focused;
+
+        let (width, height) = self.core.frame(&mut self.render_buffer);
+        if let Ok(mut frame) = self.frame.lock() {
+            frame.width = width;
+            frame.height = height;
+            frame.rgba.clear();
+            frame.rgba.extend_from_slice(&self.render_buffer);
+        }
+
+        self.frame_no += 1;
+        self.fps_frames += 1;
+        let since = now.duration_since(self.fps_clock);
+        if since >= Duration::from_millis(500) {
+            self.fps = self.fps_frames as f32 / since.as_secs_f32();
+            self.fps_frames = 0;
+            self.fps_clock = now;
+        }
+        let rate_since = now.duration_since(self.rate_clock);
+        if rate_since >= Duration::from_secs(1) {
+            if let Ok(path) = std::env::var("DUSK_RATE_LOG") {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _ = writeln!(
+                        file,
+                        "wall={:.3} elapsed={:.3} frames={} sims={}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs_f64(),
+                        rate_since.as_secs_f64(),
+                        self.rate_frames + 1,
+                        self.ticks - self.rate_ticks_prev
+                    );
+                }
+            }
+            self.rate_clock = now;
+            self.rate_frames = 0;
+            self.rate_ticks_prev = self.ticks;
+        } else {
+            self.rate_frames += 1;
+        }
+    }
+
+    fn read_touch_fifo(&mut self, sched: &mut Scheduler) {
+        use std::io::Read;
+        let Some(file) = self.touch_fifo.as_mut() else {
+            return;
+        };
+        self.touch_buffer.clear();
+        let _ = file.read_to_end(&mut self.touch_buffer);
+        for line in self.touch_buffer.split(|&byte| byte == b'\n') {
+            let line = String::from_utf8_lossy(line);
+            let mut fields = line.split_whitespace();
+            let Some(kind) = fields.next() else {
+                continue;
+            };
+            if kind == "axis" {
+                let (Some(axis), Some(value)) = (
+                    fields.next(),
+                    fields.next().and_then(|value| value.parse::<f32>().ok()),
+                ) else {
+                    continue;
+                };
+                let axis = match axis {
+                    "leftx" => Some(GamepadAxis::LeftStickX),
+                    "lefty" => Some(GamepadAxis::LeftStickY),
+                    _ => None,
+                };
+                if let Some(axis) = axis {
+                    let value = value.clamp(-1.0, 1.0);
+                    self.injected_axes.insert(axis, value);
+                    if axis == GamepadAxis::LeftStickY && value.abs() > 0.5 {
+                        self.pending_axis = if value > 0.0 { 1 } else { -1 };
+                    }
+                }
+                continue;
+            }
+            if kind == "pad" {
+                let (Some(button), Some(down)) = (
+                    fields.next(),
+                    fields.next().and_then(|value| value.parse::<u8>().ok()),
+                ) else {
+                    continue;
+                };
+                let button = match button {
+                    "dpdown" => Some(GamepadButton::DPadDown),
+                    "dpup" => Some(GamepadButton::DPadUp),
+                    "south" => Some(GamepadButton::South),
+                    "east" => Some(GamepadButton::East),
+                    "select" => Some(GamepadButton::Select),
+                    "rightshoulder" => Some(GamepadButton::RightShoulder),
+                    "start" => Some(GamepadButton::Start),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    if down == 1 {
+                        self.injected_pad.insert(button);
+                    } else {
+                        self.injected_pad.remove(&button);
+                    }
+                }
+                continue;
+            }
+            let (Some(id), Some(x), Some(y)) = (
+                fields.next().and_then(|value| value.parse::<u64>().ok()),
+                fields.next().and_then(|value| value.parse::<f32>().ok()),
+                fields.next().and_then(|value| value.parse::<f32>().ok()),
+            ) else {
+                continue;
+            };
+            let event = match kind {
+                "d" => PointerEventKind::Down(PointerButton::Primary),
+                "m" => PointerEventKind::Move,
+                "u" => PointerEventKind::Up(PointerButton::Primary),
+                "c" => PointerEventKind::Cancel,
+                _ => continue,
+            };
+            if !self.prelaunch {
+                if let Some(touch) = CoreTouch::new(id, event, x, y) {
+                    self.core_touches.borrow_mut().push(touch);
+                }
+                continue;
+            }
+            let x = x * sched.size.0 as f32;
+            let y = y * sched.size.1 as f32;
+            let position = repose_core::Vec2 { x, y };
+            let mut tracker = self.touch_menu.borrow_mut();
+            let hit = |point: repose_core::Vec2| {
+                self.ui_state.button_hit(repose_core::Vec2 {
+                    x: point.x / sched.scale,
+                    y: point.y / sched.scale,
+                })
+            };
+            if kind == "u"
+                && self.ui_state.panel.borrow().is_empty()
+                && let Some(start) = tracker.single_tap_start(id, position, sched.scale)
+                && let Some(index) = hit(start)
+                && hit(position) == Some(index)
+            {
+                self.ui_state.activation.set(Some(ui::LAUNCHER_ACTIONS[index]));
+            }
+            if tracker.event(id, event, position, sched.scale, Instant::now()) {
+                self.touch_menu_pending.set(self.touch_menu_pending.get() + 1);
+            }
+        }
+    }
+
+    fn update_nav(&mut self, sched: &Scheduler) {
+        let held = &sched.held_keys;
+        let pad = sched.gamepads.first();
+        let synthetic_pad;
+        let pad = if self.injected_pad.is_empty() && self.injected_axes.is_empty() {
+            pad
+        } else {
+            let mut fake = repose_core::input::GamepadPad {
+                id: u32::MAX,
+                name: "Dusklight harness pad".to_string(),
+                vendor_id: 0,
+                product_id: 0,
+                pressed: self.injected_pad.clone(),
+                axes: self.injected_axes.clone(),
+            };
+            if let Some(real) = pad {
+                fake.pressed.extend(real.pressed.iter().copied());
+                fake.axes = real.axes.clone();
+            }
+            synthetic_pad = fake;
+            Some(&synthetic_pad)
+        };
+        let mut pad_nav = nav::pad_actions(pad, &self.prev_pad, self.prev_stick_direction);
+        if self.pending_axis != 0 {
+            pad_nav.actions.push(nav::NavAction::Focus(self.pending_axis));
+            self.pending_axis = 0;
+        }
+        let mut actions = nav::keyboard_actions(held, &self.prev_keys);
+        actions.extend(pad_nav.actions);
+        for _ in 0..self.touch_menu_pending.replace(0) {
+            actions.push(nav::NavAction::Menu);
+        }
+
+        let now = Instant::now();
+        let mut key_active = std::collections::HashSet::new();
+        for step in nav::held_key_focus(held) {
+            key_active.insert(step);
+            let entry = self.key_repeat.entry(step).or_insert((now, now));
+            let held_for = now.duration_since(entry.0).as_secs_f32();
+            if held_for >= 0.65 {
+                while now.duration_since(entry.1).as_secs_f32() >= 0.043 {
+                    actions.push(nav::NavAction::Focus(step));
+                    entry.1 += Duration::from_secs_f32(0.043);
+                }
+            }
+        }
+        self.key_repeat.retain(|step, _| key_active.contains(step));
+
+        let mut pad_active = std::collections::HashSet::new();
+        for step in nav::held_pad_focus(pad) {
+            pad_active.insert(step);
+            let entry = self.pad_repeat.entry(step).or_insert((now, now));
+            let held_for = now.duration_since(entry.0).as_secs_f32();
+            if held_for >= 0.32 {
+                let interval = 0.12 - 0.075 * held_for.min(1.0);
+                while now.duration_since(entry.1).as_secs_f32() >= interval {
+                    actions.push(nav::NavAction::Focus(step));
+                    entry.1 += Duration::from_secs_f32(interval);
+                }
+            }
+        }
+        self.pad_repeat.retain(|step, _| pad_active.contains(step));
+
+        for action in actions {
+            self.nav(action);
+        }
+        self.prev_stick_direction = pad_nav.stick_direction;
+
+        if let Some(action) = self.ui_state.activation.take() {
+            self.act(action);
+        }
+
+        self.prev_keys = held.clone();
+        self.prev_pad = pad.map(|p| p.pressed.clone()).unwrap_or_default();
+    }
+
+    fn act(&mut self, action: ui::Action) {
+        match action {
+            ui::Action::SelectDiscOrPlay => ui::log_control("confirm 0"),
+            ui::Action::Settings => {
+                ui::log_control("confirm 1");
+                *self.ui_state.panel.borrow_mut() = "settings".into();
+            }
+            ui::Action::Mods => {
+                ui::log_control("confirm 2");
+                *self.ui_state.panel.borrow_mut() = "mods".into();
+            }
+            ui::Action::Quit => {
+                ui::log_control("confirm 3");
+                self.core.shutdown();
+                repame_shell::Quit::default().request();
+            }
+            ui::Action::Close => {
+                if self.ui_state.panel.borrow().is_empty() {
+                    ui::log_control("back");
+                } else {
+                    self.close_panel();
+                }
+            }
+            ui::Action::Menu => {
+                if !self.prelaunch {
+                    self.core.toggle_menu();
+                }
+                ui::log_control("menu");
+            }
+        }
+    }
+
+    fn nav(&mut self, action: nav::NavAction) {
+        match action {
+            nav::NavAction::Focus(step) => {
+                let focus = (self.ui_state.focus.get() as isize + step as isize).rem_euclid(4)
+                    as usize;
+                self.ui_state.focus.set(focus);
+                ui::log_control(&format!("focus {focus}"));
+            }
+            nav::NavAction::Confirm => {
+                if self.prelaunch && self.ui_state.panel.borrow().is_empty() {
+                    let focus = self.ui_state.focus.get();
+                    self.ui_state.activation.set(Some(ui::LAUNCHER_ACTIONS[focus]));
+                }
+            }
+            nav::NavAction::Back => {
+                self.act(ui::Action::Close);
+            }
+            nav::NavAction::Menu => {
+                self.act(ui::Action::Menu);
+            }
+        }
+    }
+
+    fn close_panel(&mut self) -> bool {
+        let mut panel = self.ui_state.panel.borrow_mut();
+        if panel.is_empty() {
+            return false;
+        }
+        panel.clear();
+        true
+    }
+
+    fn view(&mut self, sched: &Scheduler, ctx: &repose_core::RenderContext) -> View {
+        repose_core::request_frame();
+        let content = if self.prelaunch {
+            let assets = self.ui_assets.get_or_insert_with(|| ui::Assets::load(ctx));
+            let elapsed = self.intro_started_at.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+            ui::view(ctx, sched, assets, &self.ui_state, elapsed)
+        } else {
+            Callback::embedded_view(
+                Modifier::new().fill_max_size(),
+                GameViewport::new(self.frame.clone()),
+            )
+        };
+        let tracker = self.touch_menu.clone();
+        let pending = self.touch_menu_pending.clone();
+        let core_touches = self.core_touches.clone();
+        let prelaunch = self.prelaunch;
+        let (width, height) = sched.size;
+        let scale = sched.scale;
+        let touch = move |event: PointerEvent| {
+            if event.kind != PointerKind::Touch {
+                return;
+            }
+            if !prelaunch {
+                let x = event.window_position.x / width.max(1) as f32;
+                let y = event.window_position.y / height.max(1) as f32;
+                if let Some(touch) = CoreTouch::new(event.id.0, event.event, x, y) {
+                    core_touches.borrow_mut().push(touch);
+                    repose_core::request_frame();
+                }
+                return;
+            }
+            if tracker.borrow_mut().event(
+                event.id.0,
+                event.event,
+                event.window_position,
+                scale,
+                Instant::now(),
+            ) {
+                pending.set(pending.get() + 1);
+                repose_core::request_frame();
+            }
+        };
+        ZStack(Modifier::new()
+            .fill_max_size()
+            .on_pointer_down(touch.clone())
+            .on_pointer_move(touch.clone())
+            .on_pointer_up(touch.clone())
+            .on_pointer_cancel(touch))
+        .child(vec![content])
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.core.shutdown();
+    }
+}
+
+fn env_u32(name: &str, fallback: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(fallback)
+}
+
+fn remembered_size() -> (u32, u32) {
+    let fallback = (env_u32("DUSK_WINDOW_WIDTH", 1280), env_u32("DUSK_WINDOW_HEIGHT", 720));
+    let settings = window_settings::WindowSettings::from_env();
+    if window_settings::WindowSettings::enabled() {
+        settings.load().unwrap_or(fallback)
+    } else {
+        fallback
+    }
+}
+
+fn root_factory()
+    -> impl FnMut(&mut Scheduler, &repose_core::RenderContext) -> View + 'static
+{
+    ui::install_fonts();
+    let settings = window_settings::WindowSettings::from_env();
+    let remember = window_settings::WindowSettings::enabled();
+    let last_size = Rc::new(Cell::new(remembered_size()));
+    let size_saver = settings.clone();
+
+    let mut host = None;
+    move |sched: &mut Scheduler, ctx: &repose_core::RenderContext| {
+        if remember && sched.size != last_size.get() {
+            last_size.set(sched.size);
+            size_saver.save(sched.size.0, sched.size.1);
+        }
+        let host = host.get_or_insert_with(|| {
+            let size = if cfg!(feature = "real-core") { sched.size } else { (640, 360) };
+            Host::new(env_u32("DUSK_FRAME_WIDTH", size.0), env_u32("DUSK_FRAME_HEIGHT", size.1))
+        });
+        host.advance(sched);
+        host.view(sched, ctx)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn run() -> anyhow::Result<()> {
+    let (width, height) = remembered_size();
+    repame_shell::run_desktop("Dusklight - Repose host", (width, height), root_factory())
+}
+
+#[cfg(target_os = "android")]
+pub fn run_android(app: winit::platform::android::activity::AndroidApp) -> anyhow::Result<()> {
+    repame_shell::run_android(app, root_factory())
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    if let Err(error) = run_android(app) {
+        eprintln!("Dusklight host failed: {error:?}");
+    }
+}

@@ -1,0 +1,221 @@
+#include "global.h"
+#include "../include/dusk_host.h"
+
+#include <aurora/aurora.h>
+#include <aurora/aurora_readback.h>
+#include <aurora/lib/window.hpp>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_scancode.h>
+#include <dolphin/pad.h>
+#include <dusk/main.h>
+#include <dusk/dusk.h>
+
+#include <atomic>
+#include <cstring>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+#include <mutex>
+
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
+
+int game_main(int argc, char* argv[]);
+
+namespace {
+
+std::thread g_gameThread;
+std::atomic<bool> g_gameFinished{false};
+uint32_t g_width = 1;
+uint32_t g_height = 1;
+std::vector<uint8_t> g_frame;
+std::mutex g_frameMutex;
+uint32_t g_frameWidth = 0;
+uint32_t g_frameHeight = 0;
+PADStatus g_pad{};
+
+void game_entry() {
+    const char* backend = std::getenv("DUSK_CORE_BACKEND");
+    std::vector<std::string> args{
+        "dusklight",
+        "--backend", backend != nullptr ? backend : "auto",
+        "--cvar", "video.rememberWindowSize=true",
+        "--cvar", "video.lastWindowWidth=" + std::to_string(g_width),
+        "--cvar", "video.lastWindowHeight=" + std::to_string(g_height),
+    };
+    if (const char* disc = std::getenv("DUSK_DISC_PATH")) {
+        args.push_back("--dvd");
+        args.push_back(disc);
+    }
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) {
+        argv.push_back(arg.data());
+    }
+    game_main(static_cast<int>(argv.size()), argv.data());
+    g_gameFinished.store(true, std::memory_order_release);
+}
+
+uint16_t map_buttons(uint32_t buttons) {
+    uint16_t pad = 0;
+    if (buttons & DUSK_BUTTON_A) pad |= PAD_BUTTON_A;
+    if (buttons & DUSK_BUTTON_B) pad |= PAD_BUTTON_B;
+    if (buttons & DUSK_BUTTON_X) pad |= PAD_BUTTON_X;
+    if (buttons & DUSK_BUTTON_Y) pad |= PAD_BUTTON_Y;
+    if (buttons & DUSK_BUTTON_START) pad |= PAD_BUTTON_START;
+    if (buttons & DUSK_BUTTON_Z) pad |= PAD_TRIGGER_Z;
+    if (buttons & DUSK_BUTTON_L) pad |= PAD_TRIGGER_L;
+    if (buttons & DUSK_BUTTON_R) pad |= PAD_TRIGGER_R;
+    if (buttons & DUSK_BUTTON_DUP) pad |= PAD_BUTTON_UP;
+    if (buttons & DUSK_BUTTON_DDOWN) pad |= PAD_BUTTON_DOWN;
+    if (buttons & DUSK_BUTTON_DLEFT) pad |= PAD_BUTTON_LEFT;
+    if (buttons & DUSK_BUTTON_DRIGHT) pad |= PAD_BUTTON_RIGHT;
+    return pad;
+}
+
+void inject_key(uint32_t scancode, bool down) {
+    SDL_Event event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key.scancode = static_cast<SDL_Scancode>(scancode);
+    event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_GetModState(), true);
+    event.key.repeat = false;
+    SDL_PushEvent(&event);
+}
+
+bool g_keysHeld[16] = {};
+
+void inject_keys(const DuskHostInput* input) {
+    struct Mapping {
+        uint32_t bit;
+        uint32_t scancode;
+    };
+    static const Mapping mappings[] = {
+        {DUSK_BUTTON_A, SDL_SCANCODE_SPACE},
+        {DUSK_BUTTON_B, SDL_SCANCODE_B},
+        {DUSK_BUTTON_X, SDL_SCANCODE_X},
+        {DUSK_BUTTON_Y, SDL_SCANCODE_Y},
+        {DUSK_BUTTON_START, SDL_SCANCODE_RETURN},
+        {DUSK_BUTTON_DUP, SDL_SCANCODE_UP},
+        {DUSK_BUTTON_DDOWN, SDL_SCANCODE_DOWN},
+        {DUSK_BUTTON_DLEFT, SDL_SCANCODE_LEFT},
+        {DUSK_BUTTON_DRIGHT, SDL_SCANCODE_RIGHT},
+    };
+    for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i) {
+        const bool held = input != nullptr && input->focused != 0 && (input->buttons & mappings[i].bit) != 0;
+        if (held != g_keysHeld[i]) {
+            g_keysHeld[i] = held;
+            inject_key(mappings[i].scancode, held);
+        }
+    }
+}
+
+}
+
+extern "C" {
+
+void dusk_host_push_finger(uint64_t id, uint32_t phase, float x, float y) {
+    SDL_Event event{};
+    switch (phase) {
+    case 0: event.type = SDL_EVENT_FINGER_DOWN; break;
+    case 1: event.type = SDL_EVENT_FINGER_MOTION; break;
+    case 2: event.type = SDL_EVENT_FINGER_UP; break;
+    default: event.type = SDL_EVENT_FINGER_CANCELED; break;
+    }
+    event.tfinger.touchID = 0;
+    event.tfinger.fingerID = static_cast<SDL_FingerID>(id);
+    event.tfinger.x = x;
+    event.tfinger.y = y;
+    event.tfinger.pressure = 1.0f;
+    SDL_PushEvent(&event);
+}
+
+void dusk_host_push_key(uint32_t scancode, uint32_t down) {
+    inject_key(scancode, down != 0);
+}
+
+}  // extern "C"
+
+extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
+    if (g_gameThread.joinable()) {
+        return;
+    }
+    setenv("DUSK_CORE_HIDDEN", "1", 1);
+    setenv("DUSK_HOST_HIDDEN", "1", 1);
+    g_width = width > 0 ? width : 640;
+    g_height = height > 0 ? height : 360;
+    g_frame.assign(static_cast<size_t>(g_width) * g_height * 4, 0);
+    aurora_set_frame_callback([] {
+        uint32_t w = 0;
+        uint32_t h = 0;
+        static std::vector<uint8_t> pixels(4096 * 2160 * 4);
+        if (!aurora_read_swapchain_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h)) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_frameMutex);
+        g_frame.assign(pixels.begin(), pixels.begin() + static_cast<size_t>(w) * h * 4);
+        g_frameWidth = w;
+        g_frameHeight = h;
+    });
+    g_gameThread = std::thread(game_entry);
+}
+
+extern "C" void dusk_core_tick(const DuskHostInput* input, double) {
+    if (input == nullptr) {
+        g_pad = {};
+    } else {
+        g_pad.button = map_buttons(input->buttons);
+        g_pad.stickX = input->stick_x;
+        g_pad.stickY = input->stick_y;
+        g_pad.substickX = input->cstick_x;
+        g_pad.substickY = input->cstick_y;
+        g_pad.triggerLeft = input->trigger_l;
+        g_pad.triggerRight = input->trigger_r;
+        g_pad.err = input->focused != 0 ? 0 : PAD_ERR_NO_CONTROLLER;
+    }
+    PADSetVirtualStatus(0, &g_pad);
+    inject_keys(input);
+}
+
+extern "C" void dusk_core_frame(uint8_t* rgba, uint32_t width, uint32_t height) {
+    if (rgba == nullptr || width == 0 || height == 0) {
+        return;
+    }
+    const size_t needed = static_cast<size_t>(width) * height * 4;
+    std::lock_guard<std::mutex> lock(g_frameMutex);
+    if (g_frameWidth == 0 || g_frameHeight == 0 || g_frame.size() < static_cast<size_t>(g_frameWidth) * g_frameHeight * 4) {
+        return;
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t sy = y * g_frameHeight / height;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t sx = x * g_frameWidth / width;
+            const size_t src = (static_cast<size_t>(sy) * g_frameWidth + sx) * 4;
+            const size_t dst = (static_cast<size_t>(y) * width + x) * 4;
+            memcpy(rgba + dst, g_frame.data() + src, 4);
+        }
+    }
+}
+
+extern "C" void dusk_core_shutdown() {
+    if (g_gameThread.joinable()) {
+        if (!dusk_core_finished()) {
+            dusk::IsRunning = false;
+        }
+        g_gameThread.join();
+    }
+}
+
+extern "C" bool dusk_core_finished() {
+    return g_gameFinished.load(std::memory_order_acquire);
+}
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL
+Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSetSafeInsets(
+    JNIEnv*, jclass, jint left, jint top, jint right, jint bottom) {
+    aurora::window::set_host_safe_insets(left, top, right, bottom);
+}
+#endif

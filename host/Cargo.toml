@@ -1,0 +1,30 @@
+[package]
+name = "dusklight-host"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "dusklight_host"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "dusklight-host"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[features]
+real-core = []
+
+[dependencies]
+repame-shell = "0.3.44"
+repose-core = "0.35"
+repose-render-wgpu = "0.35"
+repose-text = "0.35"
+repose-ui = "0.35"
+wgpu = "30"
+anyhow = "1"
+web-time = "1"
+libloading = "0.9"

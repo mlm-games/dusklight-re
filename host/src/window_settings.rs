@@ -1,0 +1,50 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct WindowSettings {
+    path: PathBuf,
+}
+
+impl WindowSettings {
+    pub fn from_env() -> Self {
+        let path = env::var_os("DUSK_WINDOW_SETTINGS")
+            .map(PathBuf::from)
+            .unwrap_or_else(default_path);
+        Self { path }
+    }
+
+    pub fn load(&self) -> Option<(u32, u32)> {
+        let text = fs::read_to_string(&self.path).ok()?;
+        let mut fields = text.split_whitespace();
+        let width = fields.next()?.parse().ok()?;
+        let height = fields.next()?.parse().ok()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some((width, height))
+    }
+
+    pub fn save(&self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        if let Some(parent) = self.path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&self.path, format!("{width} {height}\n"));
+    }
+
+    pub fn enabled() -> bool {
+        env::var("DUSK_REMEMBER_WINDOW_SIZE").as_deref() == Ok("1")
+    }
+}
+
+fn default_path() -> PathBuf {
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("dusklight-repose/window.txt")
+}

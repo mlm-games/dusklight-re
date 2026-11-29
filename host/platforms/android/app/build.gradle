@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+def realCore = providers.gradleProperty('sdlAndroidSourceDir').isPresent()
+def gameDir = rootProject.file('../../..')
+def resourceAssets = layout.buildDirectory.dir('generated/dusk-assets').get().asFile
+if (realCore) {
+    tasks.register('syncDuskAssets', Sync) {
+        from(new File(gameDir, 'res')) {
+            into 'res'
+        }
+        into resourceAssets
+    }
+    tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn('syncDuskAssets') }
+}
+
+android {
+    namespace 'dev.twilitrealm.duskhost'
+    compileSdk 37
+    buildToolsVersion '37.0.0'
+    defaultConfig {
+        applicationId 'dev.twilitrealm.duskhost'
+        minSdk 28
+        targetSdk 37
+        versionCode 1
+        versionName '0.1'
+        manifestPlaceholders = [hostActivity: realCore ? '.DuskCoreActivity' : '.DuskHostActivity']
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+            if (realCore) {
+                java.srcDirs += [
+                        'src/realCore/java',
+                        rootProject.file(providers.gradleProperty('sdlAndroidSourceDir').get()),
+                        new File(gameDir, 'extern/aurora/platforms/android/java'),
+                        new File(gameDir, 'extern/borealis/platforms/android/java')
+                ]
+                assets.srcDir(resourceAssets)
+            }
+        }
+    }
+}
+
+if (realCore) {
+    dependencies {
+        implementation 'com.squareup.okhttp3:okhttp:5.5.0'
+    }
+}
