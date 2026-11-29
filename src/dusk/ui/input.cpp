@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "dusk/action_bindings.h"
 
@@ -595,7 +597,33 @@ bool touch_moved_too_far(
     return delta.SquaredMagnitude() > threshold * threshold;
 }
 
+void log_nav_action(const char* name) noexcept {
+    const char* path = std::getenv("DUSK_NAV_LOG");
+    if (path == nullptr) {
+        return;
+    }
+    FILE* file = std::fopen(path, "a");
+    if (file == nullptr) {
+        return;
+    }
+    std::fprintf(file, "%s\n", name);
+    std::fclose(file);
+}
+
+void log_key_action(Rml::Input::KeyIdentifier key) noexcept {
+    switch (key) {
+    case Rml::Input::KI_UP: log_nav_action("focus_up"); break;
+    case Rml::Input::KI_DOWN: log_nav_action("focus_down"); break;
+    case Rml::Input::KI_RETURN: log_nav_action("confirm"); break;
+    case Rml::Input::KI_SPACE: log_nav_action("confirm"); break;
+    case Rml::Input::KI_ESCAPE: log_nav_action("back"); break;
+    case Rml::Input::KI_F1: log_nav_action("menu"); break;
+    default: break;
+    }
+}
+
 void emit_key_press(Rml::Context& context, Rml::Input::KeyIdentifier key) noexcept {
+    log_key_action(key);
     context.ProcessMouseLeave();
     context.ProcessKeyDown(key, 0);
 }

@@ -5,6 +5,12 @@
  */
 
 #include "m_Do/m_Do_main.h"
+
+#include <aurora/time.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include "DynamicLink.h"
 #include "JSystem/JAudio2/JASAudioThread.h"
 #include "JSystem/JAudio2/JAUSoundTable.h"
@@ -149,6 +155,10 @@ s32 LOAD_COPYDATE(void*) {
 AuroraInfo auroraInfo;
 
 bool launchUILoop() {
+    uint64_t rate_frames = 0;
+    auto rate_start = std::chrono::steady_clock::now();
+    const char* rate_path = std::getenv(
+        std::getenv("DUSK_CORE_HIDDEN") != nullptr ? "DUSK_CORE_RATE_LOG" : "DUSK_RATE_LOG");
     while (dusk::IsRunning && !dusk::IsGameLaunched) {
         const AuroraEvent* event = aurora_update();
         while (event != nullptr && event->type != AURORA_NONE) {
@@ -182,6 +192,23 @@ bool launchUILoop() {
         dusk::g_imguiConsole.PostDraw();
 
         aurora_end_frame();
+
+        if (rate_path != nullptr) {
+            rate_frames++;
+            const auto now = std::chrono::steady_clock::now();
+            const double elapsed = std::chrono::duration<double>(now - rate_start).count();
+            if (elapsed >= 1.0) {
+                if (FILE* file = std::fopen(rate_path, "a"); file != nullptr) {
+                    const double wall = std::chrono::duration<double>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    std::fprintf(file, "wall=%.3f elapsed=%.3f frames=%llu sims=0\n", wall, elapsed,
+                                 static_cast<unsigned long long>(rate_frames));
+                    std::fclose(file);
+                }
+                rate_frames = 0;
+                rate_start = now;
+            }
+        }
     }
 
     return dusk::IsRunning;
@@ -228,6 +255,15 @@ void main01(void) {
     OSReport("Entering Main Loop (main01)...\n");
 
     dusk::game_clock::initialize();
+
+    uint64_t rate_frames = 0;
+    uint64_t rate_sims = 0;
+    float rate_scale = 1.0f;
+    uint32_t rate_pauses = 0;
+    int rate_ticks = 0;
+    auto rate_start = std::chrono::steady_clock::now();
+    const char* rate_path = std::getenv(
+        std::getenv("DUSK_CORE_HIDDEN") != nullptr ? "DUSK_CORE_RATE_LOG" : "DUSK_RATE_LOG");
 
     do {
         // 1. Update Window Events
@@ -285,6 +321,10 @@ void main01(void) {
         dusk::ui::update();
 
         const auto timing = dusk::game_clock::advance();
+        rate_scale = aurora::time::scale();
+        rate_pauses = aurora::time::get_pause_reasons();
+        rate_ticks = timing.numSimTicks;
+        rate_frames++;
         if (timing.separatePresentation) {
             if (timing.numSimTicks > 0) {
                 dusk::interp::begin_frame(0.0f);
@@ -305,6 +345,7 @@ void main01(void) {
                     dusk::processCameraCommands();
                     mDoAud_Execute();
                     dusk::game_clock::commit_sim_tick();
+                    rate_sims++;
                 }
             }
 
@@ -330,9 +371,29 @@ void main01(void) {
 
             mDoAud_Execute();
             dusk::game_clock::commit_sim_tick();
+            rate_sims++;
         }
 
         aurora_end_frame();
+
+        if (rate_path != nullptr) {
+            const auto now = std::chrono::steady_clock::now();
+            const double elapsed = std::chrono::duration<double>(now - rate_start).count();
+            if (elapsed >= 1.0) {
+                if (FILE* file = std::fopen(rate_path, "a"); file != nullptr) {
+                    const double wall = std::chrono::duration<double>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    std::fprintf(file, "wall=%.3f elapsed=%.3f frames=%llu sims=%llu scale=%.3f pauses=%u ticks=%d\n",
+                                 wall, elapsed, static_cast<unsigned long long>(rate_frames),
+                                 static_cast<unsigned long long>(rate_sims), rate_scale,
+                                 rate_pauses, rate_ticks);
+                    std::fclose(file);
+                }
+                rate_frames = 0;
+                rate_sims = 0;
+                rate_start = now;
+            }
+        }
 
         FrameMark;
 

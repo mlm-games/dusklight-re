@@ -5,12 +5,20 @@
 #endif
 
 #include <aurora/main.h>
+#include <aurora/aurora_readback.h>
 #include "d/actor/d_a_movie_player.h"
 #include "dusk/main.h"
+#include "dusk/dusk.h"
+#include <dolphin/pad.h>
 #include "dusk/io.hpp"
 #include <borealis/io.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#include <vector>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -222,6 +230,61 @@ int DuskMain(int argc, char* argv[]) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+#if TARGET_PC
+    if (const char* capture = std::getenv("DUSK_CAPTURE_PPM")) {
+        static std::vector<uint8_t> s_pixels(4096 * 2160 * 4);
+        static uint32_t s_width = 0;
+        static uint32_t s_height = 0;
+        static bool s_captured = false;
+        aurora_set_frame_callback([] {
+            static bool padSet = false;
+            if (!padSet) {
+                PADStatus pad{};
+                pad.err = 0;
+                PADSetVirtualStatus(0, &pad);
+                padSet = true;
+            }
+            if (s_captured) {
+                return;
+            }
+            if (!aurora_read_swapchain_rgba8(s_pixels.data(), static_cast<uint32_t>(s_pixels.size()), &s_width, &s_height)) {
+                return;
+            }
+            if (s_width == 0 || s_height == 0) {
+                return;
+            }
+            for (uint32_t i = 0; i < s_width * s_height; ++i) {
+                if (s_pixels[i * 4] > 8 || s_pixels[i * 4 + 1] > 8 || s_pixels[i * 4 + 2] > 8) {
+                    static auto firstContent = std::chrono::steady_clock::now();
+                    if (std::chrono::steady_clock::now() - firstContent < std::chrono::seconds(3)) {
+                        return;
+                    }
+                    s_captured = true;
+                    return;
+                }
+            }
+        });
+        std::thread gameThread([argc, argv] { game_main(argc, argv); });
+        for (int attempt = 0; attempt < 600 && !s_captured; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (s_captured) {
+            FILE* out = std::fopen(capture, "wb");
+            if (out != nullptr) {
+                std::fprintf(out, "P6\n%u %u\n255\n", s_width, s_height);
+                for (uint32_t i = 0; i < s_width * s_height; ++i) {
+                    std::fwrite(s_pixels.data() + i * 4, 1, 3, out);
+                }
+                std::fclose(out);
+            }
+        }
+        dusk::IsRunning = false;
+        if (gameThread.joinable()) {
+            gameThread.join();
+        }
+        return 0;
+    }
+#endif
     return DuskMain(argc, argv);
 }
 

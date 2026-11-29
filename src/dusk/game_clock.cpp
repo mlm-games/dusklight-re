@@ -1,3 +1,5 @@
+#include <cstdlib>
+
 #include "dusk/game_clock.h"
 
 #include <aurora/time.hpp>
@@ -70,7 +72,7 @@ float get_sim_rate() {
     return aurora::time::scale() / kSimPeriod;
 }
 
-const FrameTiming& advance() {
+const FrameTiming& advance_impl() {
     const auto nativeNow = native_clock::now();
     const auto gameNow = game_clock::now();
     const auto nativeFrameGap = nativeNow - s_previousNativeSample;
@@ -96,7 +98,8 @@ const FrameTiming& advance() {
         s_timingModeInitialized &&
         (separatePresentation != s_previousSeparatePresentation ||
             interpolating != s_previousInterpolating || timeStopped != s_previousTimeStopped);
-    const bool abnormalGap = nativeFrameGap > kAbnormalGapResetThreshold;
+    const bool abnormalGap = std::getenv("DUSK_IGNORE_ABNORMAL_GAP") == nullptr &&
+                             nativeFrameGap > kAbnormalGapResetThreshold;
     if (timingModeChanged || abnormalGap) {
         ++s_presentationEpoch;
         out.presentationEpoch = s_presentationEpoch;
@@ -133,6 +136,31 @@ const FrameTiming& advance() {
     }
     out.numSimTicks = numSimTicks;
     return out;
+}
+
+const FrameTiming& advance() {
+    const auto& timing = advance_impl();
+    if (const char* path = std::getenv("DUSK_CLOCK_LOG"); path != nullptr) {
+        static uint64_t sample = 0;
+        if (++sample <= 300) {
+            if (FILE* file = std::fopen(path, "a"); file != nullptr) {
+                std::fprintf(file,
+                             "scale=%.3f pauses=%u stopped=%d sep=%d interp=%d abnormal=%d "
+                             "dt=%.4f ticks=%d wall=%.3f\n",
+                             aurora::time::scale(), aurora::time::get_pause_reasons(),
+                             aurora::time::scale() == 0.0f ? 1 : 0,
+                             timing.separatePresentation ? 1 : 0,
+                             timing.interpolating ? 1 : 0,
+                             std::getenv("DUSK_IGNORE_ABNORMAL_GAP") == nullptr ? 1 : 0,
+                             timing.dt, timing.numSimTicks,
+                             std::chrono::duration<double>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count());
+                std::fclose(file);
+            }
+        }
+    }
+    return timing;
 }
 
 void begin_sim_tick() {

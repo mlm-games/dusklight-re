@@ -1,5 +1,8 @@
 #include "ui.hpp"
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "command_console.hpp"
 #include "drop_install_modal.hpp"
 #include "icon_provider.hpp"
@@ -629,6 +632,14 @@ void set_display(Rml::Element* element, Rml::Style::Display display) noexcept {
 NavCommand map_nav_event(const Rml::Event& event) noexcept {
     const auto key = static_cast<Rml::Input::KeyIdentifier>(
         event.GetParameter<int>("key_identifier", Rml::Input::KI_UNKNOWN));
+    if (const char* path = std::getenv("DUSK_NAV_LOG"); path != nullptr) {
+        if (FILE* file = std::fopen(path, "a"); file != nullptr) {
+            const double wall = std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            std::fprintf(file, "wall=%.3f key_%d\n", wall, static_cast<int>(key));
+            std::fclose(file);
+        }
+    }
     switch (key) {
     case Rml::Input::KeyIdentifier::KI_UP:
         return NavCommand::Up;
@@ -670,7 +681,7 @@ Insets safe_area_insets(Rml::Context* context) noexcept {
     }
 
     SDL_Rect safeRect{};
-    if (!SDL_GetWindowSafeArea(window, &safeRect)) {
+    if (!aurora::window::get_safe_area(safeRect)) {
         return {};
     }
 
