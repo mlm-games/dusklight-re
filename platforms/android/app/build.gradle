@@ -28,6 +28,14 @@ ext.borealisAndroid = [
 
 apply from: new File(borealisDir, 'platforms/android/gradle/borealis-application.gradle')
 
+android {
+    sourceSets {
+        main {
+            jniLibs.srcDirs += [new File(duskRepoDir, 'host/platforms/android/app/src/main/jniLibs')]
+        }
+    }
+}
+
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
 }

@@ -682,7 +682,7 @@ int game_main(int argc, char* argv[]) {
         config.appName = dusk::AppName;
         config.userPath = reinterpret_cast<const char*>(userPathString.c_str());
         config.cachePath = reinterpret_cast<const char*>(cachePathString.c_str());
-#ifdef DUSK_ASSET_DIR
+#if defined(DUSK_ASSET_DIR) && !defined(__ANDROID__)
         config.resourcesPath = DUSK_ASSET_DIR;
 #endif
         config.vsync = dusk::getSettings().video.enableVsync;

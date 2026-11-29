@@ -253,8 +253,7 @@ std::optional<Site> lookup(void* runtimeTarget) {
 }
 
 void publish(const Site& site, void* trampoline) {
-    std::atomic_ref slot{*site.slot};
-    slot.store(trampoline, std::memory_order_release);
+    __atomic_store_n(site.slot, trampoline, __ATOMIC_RELEASE);
 }
 
 }  // namespace dusk::mods::prepatch

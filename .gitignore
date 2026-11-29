@@ -23,6 +23,12 @@ orig/*/*
 
 # Build files
 build/
+host/target/
+host/target-*/
+host/platforms/android/app/src/main/jniLibs/
+target/
+target-android/
+target-*/
 .ninja_*
 build.ninja
 
