@@ -20,15 +20,6 @@ public class DuskActivity extends BorealisActivity {
         super.onCreate(savedInstanceState);
     }
 
-    // Repose in-app bridge, called on the UI thread from libdusklight_host (see dusk_core_bridge.cpp).
-    public void openPrelaunchPanel(String panel) {
-        int index = "Settings".equals(panel) ? 0 : "Mods".equals(panel) ? 1 : -1;
-        if (index < 0) {
-            return;
-        }
-        DuskBridge.requestPanel(index);
-    }
-
     // Bundled mod packages ship as APK assets, which the native loader cannot read directly;
     // mirror them into internal storage (the loader's CachePath/bundled_mods search dir)
     // before SDL_main starts.

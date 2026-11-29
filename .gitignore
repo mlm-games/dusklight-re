@@ -26,6 +26,7 @@ build/
 host/target/
 host/target-*/
 host/platforms/android/app/src/main/jniLibs/
+host/platforms/android/.gradle/
 target/
 target-android/
 target-*/
