@@ -19,7 +19,7 @@ winit = { version = "0.30", features = ["android-native-activity"] }
 real-core = []
 
 [dependencies]
-repame-shell = "0.3.44"
+repame-shell = "0.3"
 repose-core = "0.35"
 repose-render-wgpu = "0.35"
 repose-text = "0.35"

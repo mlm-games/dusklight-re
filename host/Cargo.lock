@@ -4000,15 +4000,15 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "repame-atlas"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dee3c7edec564d5b81de5c42cbc80c7a688610ac7b2d81fad2fb40aeb48c1849"
+checksum = "a3a3b0e22aa12b9577d7a626336ace3d57bf37bfcd1d03a653d41ebbf8a4d50f"
 
 [[package]]
 name = "repame-input"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f0283c990e747dea6c571434d9b64fdcbff4948961e2fbf8857706949860aa0"
+checksum = "8a18525a22bc2fcd794edf70ee25f76584583a2afb9fbed7006e14b872704345"
 dependencies = [
  "bevy_ecs",
  "glam",
@@ -4032,9 +4032,9 @@ dependencies = [
 
 [[package]]
 name = "repame-save"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "020a7218e52be8b43b4db10a0aa5dac26fecadb797bda6aeb5bcbadba1ece0dc"
+checksum = "92e6a809af8fa7725f959e51f57a5111ce4f91a39d5d5ff65e2f167e69c32015"
 dependencies = [
  "game-utils",
  "repame-input",
@@ -4046,9 +4046,9 @@ dependencies = [
 
 [[package]]
 name = "repame-shell"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c09b8da20c51abda7d421e37a8ff15794d34acd94a49790334d34a0eb660867e"
+checksum = "6083da345fb1e4a40f7209dea66488b4fe6592042c6985ba49936f3ab8582455"
 dependencies = [
  "anyhow",
  "glam",
@@ -4072,9 +4072,9 @@ dependencies = [
 
 [[package]]
 name = "repame-sim"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c547bc3930493c5da971f5e0f7d78e4b6b44884aca5d0679dac8122c070c3e36"
+checksum = "a882f3199a572c5b971bb67567725c1a02aef65b2f128272bafc18d6c6d3603d"
 dependencies = [
  "bevy_ecs",
  "glam",
@@ -4085,9 +4085,9 @@ dependencies = [
 
 [[package]]
 name = "repame-view2d"
-version = "0.3.44"
+version = "0.3.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "011c654afb799f3c2713a0030fbbdd7853382f026a58ace34d4f1a0e1d8bb0f5"
+checksum = "4932fc562b5446e71e730bdfc4e1268b6478ae32845f3404b8e6dc458551c508"
 dependencies = [
  "anyhow",
  "bytemuck",
