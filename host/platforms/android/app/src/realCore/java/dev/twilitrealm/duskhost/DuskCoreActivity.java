@@ -12,6 +12,8 @@ import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.Display;
+import android.view.Surface;
 import android.view.WindowInsets;
 import java.util.ArrayList;
 import org.libsdl.app.SDL;
@@ -20,8 +22,60 @@ public final class DuskCoreActivity extends DuskHostActivity {
     private static final int OPEN_FILE = 0x4453;
     private long pendingFileDialog;
 
+    private static final int SDL_ORIENTATION_LANDSCAPE = 1;
+    private static final int SDL_ORIENTATION_LANDSCAPE_FLIPPED = 2;
+    private static final int SDL_ORIENTATION_PORTRAIT = 3;
+    private static final int SDL_ORIENTATION_PORTRAIT_FLIPPED = 4;
+
     private static native void nativeOpenFileDialogResult(long callback, String[] locations);
     private static native void nativeSetSafeInsets(int left, int top, int right, int bottom);
+    private static native void duskCoreSetSensorOrientation(int natural, int current);
+
+    private void updateSensorOrientation() {
+        Display display = getWindowManager().getDefaultDisplay();
+        int rotation = display.getRotation();
+        int orientation = getResources().getConfiguration().orientation;
+        boolean naturalLandscape =
+                ((rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180)
+                        && orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                || ((rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270)
+                        && orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT);
+        int natural = naturalLandscape ? SDL_ORIENTATION_LANDSCAPE : SDL_ORIENTATION_PORTRAIT;
+        int adjusted = rotation + (naturalLandscape ? 90 : 0);
+        int current;
+        switch (adjusted % 360) {
+            case 90:
+                current = SDL_ORIENTATION_LANDSCAPE;
+                break;
+            case 180:
+                current = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+                break;
+            case 270:
+                current = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+                break;
+            default:
+                current = SDL_ORIENTATION_PORTRAIT;
+                break;
+        }
+        duskCoreSetSensorOrientation(naturalToQuarters(natural), currentToQuarters(current));
+    }
+
+    private static int naturalToQuarters(int orientation) {
+        return orientation == SDL_ORIENTATION_LANDSCAPE ? 1 : 0;
+    }
+
+    private static int currentToQuarters(int orientation) {
+        switch (orientation) {
+            case SDL_ORIENTATION_LANDSCAPE:
+                return 1;
+            case SDL_ORIENTATION_PORTRAIT_FLIPPED:
+                return 2;
+            case SDL_ORIENTATION_LANDSCAPE_FLIPPED:
+                return 3;
+            default:
+                return 0;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -42,6 +96,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
             throw new IllegalStateException(error);
         }
         super.onCreate(state);
+        updateSensorOrientation();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().getDecorView().setOnApplyWindowInsetsListener((view, windowInsets) -> {
                 Insets insets = windowInsets.getInsets(WindowInsets.Type.systemBars()
@@ -72,6 +127,12 @@ public final class DuskCoreActivity extends DuskHostActivity {
             }
         });
         return true;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        updateSensorOrientation();
     }
 
     @Override

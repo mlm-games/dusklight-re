@@ -4,6 +4,7 @@
 #include <aurora/aurora.h>
 #include <aurora/aurora_readback.h>
 #include <aurora/lib/window.hpp>
+#include "../../extern/aurora/lib/device.hpp"
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -211,6 +212,18 @@ extern "C" void dusk_core_shutdown() {
 extern "C" bool dusk_core_finished() {
     return g_gameFinished.load(std::memory_order_acquire);
 }
+
+extern "C" void dusk_core_set_sensor_orientation(int natural_quarters, int current_quarters) {
+    aurora::device::set_sensor_orientation(natural_quarters, current_quarters);
+}
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL
+Java_dev_twilitrealm_duskhost_DuskCoreActivity_duskCoreSetSensorOrientation(
+    JNIEnv*, jclass, jint natural, jint current) {
+    dusk_core_set_sensor_orientation(natural, current);
+}
+#endif
 
 #if defined(__ANDROID__)
 extern "C" JNIEXPORT void JNICALL
