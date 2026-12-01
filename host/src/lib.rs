@@ -37,7 +37,6 @@ struct Host {
     pointer: Option<(f32, f32)>,
     frame: Arc<Mutex<Frame>>,
     paused: Rc<Cell<bool>>,
-    render_buffer: Vec<u8>,
     last: Instant,
     fps_clock: Instant,
     fps_frames: u32,
@@ -81,7 +80,6 @@ impl Host {
             frame: Arc::new(Mutex::new(Frame::default())),
             paused: Rc::new(Cell::new(false)),
             pointer: None,
-            render_buffer: Vec::new(),
             last: now,
             fps_clock: now,
             fps_frames: 0,
@@ -164,12 +162,10 @@ impl Host {
         }
         self.focused_prev = sched.window_focused;
 
-        let (width, height) = self.core.frame(&mut self.render_buffer);
         if let Ok(mut frame) = self.frame.lock() {
+            let (width, height) = self.core.frame(&mut frame.rgba);
             frame.width = width;
             frame.height = height;
-            frame.rgba.clear();
-            frame.rgba.extend_from_slice(&self.render_buffer);
         }
 
         self.frame_no += 1;

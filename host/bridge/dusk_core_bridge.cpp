@@ -204,18 +204,23 @@ extern "C" void dusk_core_frame(uint8_t* rgba, uint32_t width, uint32_t height) 
     if (rgba == nullptr || width == 0 || height == 0) {
         return;
     }
-    const size_t needed = static_cast<size_t>(width) * height * 4;
     std::lock_guard<std::mutex> lock(g_frameMutex);
     if (g_frameWidth == 0 || g_frameHeight == 0 || g_frame.size() < static_cast<size_t>(g_frameWidth) * g_frameHeight * 4) {
         return;
     }
+    const uint32_t srcStride = g_frameWidth * 4;
+    const uint32_t dstStride = width * 4;
+    if (g_frameWidth == width && g_frameHeight == height) {
+        memcpy(rgba, g_frame.data(), static_cast<size_t>(dstStride) * height);
+        return;
+    }
     for (uint32_t y = 0; y < height; ++y) {
         const uint32_t sy = y * g_frameHeight / height;
+        const uint8_t* srcRow = g_frame.data() + static_cast<size_t>(sy) * srcStride;
+        uint8_t* dstRow = rgba + static_cast<size_t>(y) * dstStride;
         for (uint32_t x = 0; x < width; ++x) {
             const uint32_t sx = x * g_frameWidth / width;
-            const size_t src = (static_cast<size_t>(sy) * g_frameWidth + sx) * 4;
-            const size_t dst = (static_cast<size_t>(y) * width + x) * 4;
-            memcpy(rgba + dst, g_frame.data() + src, 4);
+            memcpy(dstRow + static_cast<size_t>(x) * 4, srcRow + static_cast<size_t>(sx) * 4, 4);
         }
     }
 }
