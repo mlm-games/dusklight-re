@@ -30,25 +30,7 @@ use viewport::{Frame, GameViewport};
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const MAX_CATCHUP: Duration = Duration::from_millis(250);
 
-struct CoreTouch {
-    id: u64,
-    phase: u32,
-    x: f32,
-    y: f32,
-}
 
-impl CoreTouch {
-    fn new(id: u64, event: PointerEventKind, x: f32, y: f32) -> Option<Self> {
-        let phase = match event {
-            PointerEventKind::Down(_) => 0,
-            PointerEventKind::Move => 1,
-            PointerEventKind::Up(_) => 2,
-            PointerEventKind::Cancel => 3,
-            _ => return None,
-        };
-        Some(Self { id, phase, x, y })
-    }
-}
 
 struct Host {
     core: Box<dyn Core>,
@@ -83,7 +65,9 @@ struct Host {
     injected_axes: std::collections::HashMap<GamepadAxis, f32>,
     pending_axis: i8,
     touch_menu_pending: Rc<Cell<usize>>,
-    core_touches: Rc<RefCell<Vec<CoreTouch>>>,
+    staging: Rc<RefCell<repame_shell::Staging>>,
+    touch_positions: std::collections::HashMap<u64, (f32, f32)>,
+    stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
 }
 
@@ -135,7 +119,9 @@ impl Host {
             injected_axes: std::collections::HashMap::new(),
             pending_axis: 0,
             touch_menu_pending: Rc::default(),
-            core_touches: Rc::default(),
+            staging: repame_shell::Staging::shared(),
+            touch_positions: std::collections::HashMap::new(),
+            stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
         }
     }
@@ -148,10 +134,12 @@ impl Host {
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(MAX_CATCHUP);
         self.last = now;
+        self.stage_ratio = (
+            sched.scale.max(1e-6) / sched.size.0.max(1) as f32,
+            sched.scale.max(1e-6) / sched.size.1.max(1) as f32,
+        );
         self.read_touch_fifo(sched);
-        for touch in self.core_touches.borrow_mut().drain(..) {
-            self.core.touch(touch.id, touch.phase, touch.x, touch.y);
-        }
+        self.drain_staged_touches();
         self.ui_state.focused.set(sched.window_focused);
         let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
@@ -219,6 +207,34 @@ impl Host {
             self.rate_ticks_prev = self.ticks;
         } else {
             self.rate_frames += 1;
+        }
+    }
+
+    /// Convert the shell's staged contacts into core touch phases. `touch_contacts`
+    /// consumes the press edges once per frame; `take_touch_released` yields the
+    /// lifted ids, which no longer have a staged position, so the last known
+    /// normalized position is kept for the release.
+    fn drain_staged_touches(&mut self) {
+        if self.prelaunch {
+            return;
+        }
+        let (contacts, released) = {
+            let mut staging = self.staging.borrow_mut();
+            let contacts = staging.touch_contacts();
+            let released = staging.take_touch_released();
+            (contacts, released)
+        };
+        for contact in &contacts {
+            let x = contact.pos.x * self.stage_ratio.0;
+            let y = contact.pos.y * self.stage_ratio.1;
+            let phase = if contact.just_pressed { 0 } else { 1 };
+            self.touch_positions.insert(contact.id, (x, y));
+            self.core.touch(contact.id, phase, x, y);
+        }
+        for id in released {
+            if let Some((x, y)) = self.touch_positions.remove(&id) {
+                self.core.touch(id, 2, x, y);
+            }
         }
     }
 
@@ -297,8 +313,15 @@ impl Host {
                 _ => continue,
             };
             if !self.prelaunch {
-                if let Some(touch) = CoreTouch::new(id, event, x, y) {
-                    self.core_touches.borrow_mut().push(touch);
+                let dp = glam::Vec2::new(x * sched.scale, y * sched.scale);
+                let mut staging = self.staging.borrow_mut();
+                match event {
+                    PointerEventKind::Down(_) => staging.touch_down(id, dp),
+                    PointerEventKind::Move => staging.touch_move(id, dp),
+                    PointerEventKind::Up(_) | PointerEventKind::Cancel => {
+                        staging.touch_up(id);
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -480,21 +503,28 @@ impl Host {
         };
         let tracker = self.touch_menu.clone();
         let pending = self.touch_menu_pending.clone();
-        let core_touches = self.core_touches.clone();
+        let staging = self.staging.clone();
         let prelaunch = self.prelaunch;
-        let (width, height) = sched.size;
         let scale = sched.scale;
         let touch = move |event: PointerEvent| {
             if event.kind != PointerKind::Touch {
                 return;
             }
             if !prelaunch {
-                let x = event.window_position.x / width.max(1) as f32;
-                let y = event.window_position.y / height.max(1) as f32;
-                if let Some(touch) = CoreTouch::new(event.id.0, event.event, x, y) {
-                    core_touches.borrow_mut().push(touch);
-                    repose_core::request_frame();
+                let dp = glam::Vec2::new(
+                    event.window_position.x / scale.max(1e-6),
+                    event.window_position.y / scale.max(1e-6),
+                );
+                let mut staged = staging.borrow_mut();
+                match event.event {
+                    PointerEventKind::Down(_) => staged.touch_down(event.id.0, dp),
+                    PointerEventKind::Move => staged.touch_move(event.id.0, dp),
+                    PointerEventKind::Up(_) | PointerEventKind::Cancel => {
+                        staged.touch_up(event.id.0);
+                    }
+                    _ => {}
                 }
+                repose_core::request_frame();
                 return;
             }
             if tracker.borrow_mut().event(

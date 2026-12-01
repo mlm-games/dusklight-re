@@ -1246,6 +1246,7 @@ name = "dusklight-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "glam",
  "libloading 0.9.1",
  "repame-shell",
  "repose-core",
