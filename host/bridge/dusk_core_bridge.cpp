@@ -157,6 +157,10 @@ void dusk_host_push_key(uint32_t scancode, uint32_t down) {
     inject_key(scancode, down != 0);
 }
 
+void dusk_host_pause(int paused) {
+    aurora::window::set_host_paused(paused != 0);
+}
+
 }  // extern "C"
 
 extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
@@ -259,5 +263,21 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSetSafeInsets(
     JNIEnv*, jclass, jint left, jint top, jint right, jint bottom) {
     aurora::window::set_host_safe_insets(left, top, right, bottom);
+}
+#endif
+
+#if defined(__ANDROID__)
+extern "C" void Java_org_libsdl_app_SDLActivity_nativePause(JNIEnv*, jclass);
+extern "C" void Java_org_libsdl_app_SDLActivity_nativeResume(JNIEnv*, jclass);
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSetPaused(
+    JNIEnv* env, jclass cls, jint paused) {
+    if (paused) {
+        Java_org_libsdl_app_SDLActivity_nativePause(env, cls);
+    } else {
+        Java_org_libsdl_app_SDLActivity_nativeResume(env, cls);
+    }
+    dusk_host_pause(paused);
 }
 #endif

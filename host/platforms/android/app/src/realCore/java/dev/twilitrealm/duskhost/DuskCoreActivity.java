@@ -30,6 +30,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
     private static native void nativeOpenFileDialogResult(long callback, String[] locations);
     private static native void nativeSetSafeInsets(int left, int top, int right, int bottom);
     private static native void duskCoreSetSensorOrientation(int natural, int current);
+    private static native void nativeSetPaused(int paused);
 
     private void updateSensorOrientation() {
         int rotation = getDisplay().getRotation();
@@ -136,6 +137,18 @@ public final class DuskCoreActivity extends DuskHostActivity {
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
         updateSensorOrientation();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        nativeSetPaused(1);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        nativeSetPaused(0);
     }
 
     @Override
