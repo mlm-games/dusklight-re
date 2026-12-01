@@ -14,6 +14,7 @@
 #include <SDL3/SDL_log.h>
 #endif
 #include <dolphin/pad.h>
+#include <dusk/audio/DuskAudioSystem.h>
 #include <dusk/main.h>
 #include <dusk/dusk.h>
 #include <dusk/ui/ui.hpp>
@@ -232,6 +233,19 @@ void dusk_host_rumble(uint16_t low_freq, uint16_t high_freq, uint16_t duration_m
 #endif
 }
 
+void dusk_host_sensor_sample(int sensor, float x, float y, float z) {
+    const float data[3] = {x, y, z};
+    aurora::device::set_host_sensor_sample(static_cast<SDL_SensorType>(sensor), data);
+}
+
+extern "C" void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels) {
+    dusk::audio::FillHostBlock(out, static_cast<int>(channels), static_cast<int>(frames));
+}
+
+extern "C" int dusk_core_audio_channels() {
+    return dusk::audio::HostChannelCount();
+}
+
 }  // extern "C"
 
 extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
@@ -241,6 +255,7 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
     setenv("DUSK_CORE_HIDDEN", "1", 1);
     setenv("DUSK_HOST_HIDDEN", "1", 1);
     aurora::device::set_host_rumble(&dusk_host_rumble);
+    dusk::audio::SetHostAudio(true);
     g_width = width > 0 ? width : 640;
     g_height = height > 0 ? height : 360;
     g_frame.assign(static_cast<size_t>(g_width) * g_height * 4, 0);
@@ -351,5 +366,11 @@ Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSetPaused(
         Java_org_libsdl_app_SDLActivity_nativeResume(env, cls);
     }
     dusk_host_pause(paused);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSensorSample(
+    JNIEnv*, jclass, jint sensor, jfloat x, jfloat y, jfloat z) {
+    dusk_host_sensor_sample(sensor, x, y, z);
 }
 #endif

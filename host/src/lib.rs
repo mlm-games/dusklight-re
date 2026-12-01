@@ -16,6 +16,7 @@ use web_time::Instant;
 
 mod abi;
 mod assets;
+mod audio;
 mod core;
 mod input;
 mod nav;
@@ -161,6 +162,8 @@ impl Host {
             }
         }
         self.focused_prev = sched.window_focused;
+
+        self.core.ensure_audio();
 
         if let Ok(mut frame) = self.frame.lock() {
             let (width, height) = self.core.frame(&mut frame.rgba);
@@ -591,14 +594,28 @@ fn root_factory()
     }
 }
 
+/// A backgrounded app must stop the output device itself: SDL's logical
+/// pause leaves the hardware stream running.
+fn watch_audio_pause() {
+    use repame_shell::portal::lifecycle::AppLifecycle;
+
+    repame_shell::portal::lifecycle::watch();
+    audio::set_paused(repame_shell::portal::lifecycle::backgrounded());
+    repame_shell::portal::lifecycle::add_listener(Box::new(move |state| {
+        audio::set_paused(state == AppLifecycle::Background);
+    }));
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn run() -> anyhow::Result<()> {
+    watch_audio_pause();
     let (width, height) = remembered_size();
     repame_shell::run_desktop("Dusklight - Repose host", (width, height), root_factory())
 }
 
 #[cfg(target_os = "android")]
 pub fn run_android(app: winit::platform::android::activity::AndroidApp) -> anyhow::Result<()> {
+    watch_audio_pause();
     repame_shell::run_android(app, root_factory())
 }
 

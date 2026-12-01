@@ -11,6 +11,8 @@ pub trait Core {
     fn finished(&self) -> bool { false }
     fn touch(&self, _id: u64, _phase: u32, _x: f32, _y: f32) {}
     fn toggle_menu(&self) {}
+    /// Hands the core's audio entry points to the host's output device.
+    fn ensure_audio(&mut self) {}
 }
 
 fn log_core_state(input: &HostInput) {
@@ -165,6 +167,24 @@ impl FfiCore {
                 .unwrap()
         }
     }
+
+    fn audio_fill_fn(&self) -> unsafe extern "C" fn(*mut f32, u32, u32) {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn(*mut f32, u32, u32)>(b"dusk_core_audio_fill\0")
+                .unwrap()
+        }
+    }
+
+    fn audio_channels_fn(&self) -> unsafe extern "C" fn() -> i32 {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn() -> i32>(b"dusk_core_audio_channels\0")
+                .unwrap()
+        }
+    }
 }
 
 #[cfg(feature = "real-core")]
@@ -190,6 +210,11 @@ impl Core for FfiCore {
 
     fn shutdown(&mut self) {
         unsafe { self.shutdown_fn()() }
+    }
+
+    fn ensure_audio(&mut self) {
+        crate::audio::bind(self.audio_fill_fn(), self.audio_channels_fn());
+        crate::audio::ensure_output();
     }
 
     fn finished(&self) -> bool {

@@ -21,6 +21,22 @@ namespace dusk::audio {
 
     void Reinitialize();
 
+    /** The host owns the output device and pulls rendered blocks itself. */
+    void SetHostAudio(bool enabled);
+
+    /**
+     * Channels the DSP currently renders into, so a host output device can be
+     * opened to match.
+     */
+    int HostChannelCount();
+
+    /**
+     * Render one interleaved F32 block into `out`: `frames` frames of
+     * `channels` channels. Returns false when the block was left silent,
+     * which is a misconfigured channel count rather than a silent game.
+     */
+    bool FillHostBlock(f32* out, int channels, int frames);
+
     void Shutdown();
 
     void SetEnableReverb(bool value);

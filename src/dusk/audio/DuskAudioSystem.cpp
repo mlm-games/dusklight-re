@@ -24,6 +24,15 @@ static std::array<f32, DSP_SUBFRAME_SIZE * OutputSubframe::NUM_CHANNELS> OutInte
 
 static SDL_AudioStream* PlaybackStream;
 
+namespace {
+bool g_hostAudio = false;
+
+// Destination of the hosted pull, filled one audio frame at a time.
+f32* g_hostBlock = nullptr;
+size_t g_hostBlockRoom = 0;
+size_t g_hostBlockUsed = 0;
+}  // namespace
+
 /**
  * SDL audiostream callback to trigger rendering of new audio data.
  */
@@ -74,6 +83,13 @@ static bool InitSDL3Output() {
         SDL_DestroyAudioStream(PlaybackStream);
     } else {
         SDL_Init(SDL_INIT_AUDIO);
+    }
+
+    if (g_hostAudio) {
+        JASCriticalSection section;
+        EnableHrtf = hrtf;
+        OutChannelCount = desiredChannelCount;
+        return true;
     }
 
     const SDL_AudioSpec spec = {
@@ -133,11 +149,49 @@ void dusk::audio::SetMasterVolume(const f32 value) {
 }
 
 void dusk::audio::SetPaused(const bool paused) {
+    if (g_hostAudio) {
+        // The host owns the output device, so it owns the pause: SDL only
+        // pauses its own devices, and a logical pause would leave the
+        // hardware stream running.
+        return;
+    }
     if (paused) {
         SDL_PauseAudioStreamDevice(PlaybackStream);
     } else {
         SDL_ResumeAudioStreamDevice(PlaybackStream);
     }
+}
+
+void dusk::audio::SetHostAudio(const bool enabled) { g_hostAudio = enabled; }
+
+int dusk::audio::HostChannelCount() { return OutChannelCount; }
+
+bool dusk::audio::FillHostBlock(f32* out, const int channels, const int frames) {
+    if (out == nullptr || channels <= 0 || frames <= 0) {
+        return false;
+    }
+    const size_t blockSize = static_cast<size_t>(frames) * channels;
+    if (channels != OutChannelCount || OutChannelCount == 0) {
+        std::fill_n(out, blockSize, 0.0f);
+        return false;
+    }
+
+    g_hostBlock = out;
+    g_hostBlockRoom = blockSize;
+    g_hostBlockUsed = 0;
+    while (g_hostBlockUsed < g_hostBlockRoom) {
+        if (RenderNewAudioFrame() <= 0) {
+            break;
+        }
+    }
+    const size_t rendered = g_hostBlockUsed;
+    g_hostBlock = nullptr;
+    g_hostBlockRoom = 0;
+    g_hostBlockUsed = 0;
+    if (rendered < blockSize) {
+        std::fill_n(out + rendered, blockSize - rendered, 0.0f);
+    }
+    return true;
 }
 
 void dusk::audio::SetEnableReverb(const bool value) {
@@ -278,6 +332,16 @@ int RenderAudioSubframe() {
                 OutInterleaveBuffer[oi + 1] += inBuf[i * kExtChannels + 1];
             }
         }
+    }
+
+    if (g_hostBlock != nullptr) {
+        const size_t wanted = static_cast<size_t>(DSP_SUBFRAME_SIZE) * OutChannelCount;
+        if (g_hostBlockUsed + wanted > g_hostBlockRoom) {
+            return 0;
+        }
+        std::copy_n(OutInterleaveBuffer.data(), wanted, g_hostBlock + g_hostBlockUsed);
+        g_hostBlockUsed += wanted;
+        return static_cast<int>(wanted * sizeof(f32));
     }
 
     auto bytesToWrite = OutInterleaveBuffer.size_bytes();

@@ -19,13 +19,14 @@ winit = { version = "0.30", features = ["android-native-activity"] }
 real-core = []
 
 [dependencies]
-repame-shell = "0.3"
+repame-shell = { path = "/home/ymsr/Documents/Repos/repame/crates/repame-shell" }
 repose-core = "0.35"
 repose-render-wgpu = "0.35"
 repose-text = "0.35"
 repose-ui = "0.35"
 wgpu = "30"
 anyhow = "1"
+log = "0.4"
 web-time = "1"
 libloading = "0.9"
 glam = "0.33"
