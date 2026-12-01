@@ -9,6 +9,10 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
+#if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
+#include <SDL3/SDL_log.h>
+#endif
 #include <dolphin/pad.h>
 #include <dusk/main.h>
 #include <dusk/dusk.h>
@@ -161,6 +165,73 @@ void dusk_host_pause(int paused) {
     aurora::window::set_host_paused(paused != 0);
 }
 
+#if defined(__ANDROID__)
+static void android_vibrate(uint16_t low_freq, uint16_t high_freq, uint16_t duration_ms) {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (env == nullptr || activity == nullptr) {
+        return;
+    }
+    const float strength = (static_cast<float>(low_freq) * 0.6f + static_cast<float>(high_freq) * 0.4f) / 65535.0f;
+    const int amplitude = static_cast<int>(strength * 255.0f + 0.5f);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "DUSK_HAPTICS rumble %u ms amp %d", duration_ms, amplitude);
+    env->PushLocalFrame(32);
+    jclass contextClass = env->FindClass("android/content/Context");
+    jclass activityClass = env->GetObjectClass(activity);
+    jobject vibrator = nullptr;
+    if (contextClass != nullptr && activityClass != nullptr) {
+        jfieldID serviceField = env->GetStaticFieldID(contextClass, "VIBRATOR_SERVICE", "Ljava/lang/String;");
+        jmethodID getSystemService =
+            env->GetMethodID(contextClass, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+        if (serviceField != nullptr && getSystemService != nullptr) {
+            jstring service = static_cast<jstring>(env->GetStaticObjectField(contextClass, serviceField));
+            if (service != nullptr) {
+                vibrator = env->CallObjectMethod(activity, getSystemService, service);
+            }
+        }
+    }
+    if (vibrator == nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "DUSK_HAPTICS no vibrator service");
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    jclass vibratorClass = env->FindClass("android/os/Vibrator");
+    jclass effectClass = env->FindClass("android/os/VibrationEffect");
+    if (vibratorClass == nullptr || effectClass == nullptr) {
+        env->PopLocalFrame(nullptr);
+        return;
+    }
+    jmethodID cancel = env->GetMethodID(vibratorClass, "cancel", "()V");
+    if (duration_ms == 0 || amplitude < 1) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "DUSK_HAPTICS stop");
+        env->CallVoidMethod(vibrator, cancel);
+    } else {
+        jmethodID createOneShot =
+            env->GetStaticMethodID(effectClass, "createOneShot", "(JI)Landroid/os/VibrationEffect;");
+        jmethodID vibrate = env->GetMethodID(vibratorClass, "vibrate", "(Landroid/os/VibrationEffect;)V");
+        if (createOneShot != nullptr && vibrate != nullptr) {
+            jobject effect = env->CallStaticObjectMethod(effectClass, createOneShot, static_cast<jlong>(duration_ms),
+                                                        static_cast<jint>(amplitude));
+            if (effect != nullptr) {
+                env->CallVoidMethod(vibrator, vibrate, effect);
+            }
+        }
+    }
+    if (env->ExceptionCheck()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "DUSK_HAPTICS vibrate threw");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+    env->PopLocalFrame(nullptr);
+}
+#endif
+
+void dusk_host_rumble(uint16_t low_freq, uint16_t high_freq, uint16_t duration_ms) {
+#if defined(__ANDROID__)
+    android_vibrate(low_freq, high_freq, duration_ms);
+#endif
+}
+
 }  // extern "C"
 
 extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
@@ -169,6 +240,7 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
     }
     setenv("DUSK_CORE_HIDDEN", "1", 1);
     setenv("DUSK_HOST_HIDDEN", "1", 1);
+    aurora::device::set_host_rumble(&dusk_host_rumble);
     g_width = width > 0 ? width : 640;
     g_height = height > 0 ? height : 360;
     g_frame.assign(static_cast<size_t>(g_width) * g_height * 4, 0);

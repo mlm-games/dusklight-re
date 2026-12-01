@@ -45,6 +45,7 @@ void dusk_host_touch(uint64_t id, uint32_t phase, float x, float y);
 void dusk_drain_host_touches(void);
 void dusk_host_push_key(uint32_t scancode, uint32_t down);
 void dusk_host_pause(int paused);
+void dusk_host_rumble(uint16_t low_freq, uint16_t high_freq, uint16_t duration_ms);
 
 #ifdef __cplusplus
 }
