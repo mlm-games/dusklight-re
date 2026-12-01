@@ -209,6 +209,9 @@ impl Core for FfiCore {
     }
 
     fn shutdown(&mut self) {
+        // The output device pulls blocks out of the core's audio heap, so it has
+        // to stop before that heap is torn down.
+        crate::audio::stop();
         unsafe { self.shutdown_fn()() }
     }
 
