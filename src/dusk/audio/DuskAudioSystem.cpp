@@ -123,7 +123,9 @@ void dusk::audio::Initialize() {
 
     JASPoolAllocObject_MultiThreaded<JASChannel>::newMemPool(0x48);
 
-    SDL_ResumeAudioStreamDevice(PlaybackStream);
+    if (!g_hostAudio) {
+        SDL_ResumeAudioStreamDevice(PlaybackStream);
+    }
 }
 
 void dusk::audio::Reinitialize() {
