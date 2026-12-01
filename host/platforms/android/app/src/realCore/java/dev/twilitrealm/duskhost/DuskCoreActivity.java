@@ -32,16 +32,17 @@ public final class DuskCoreActivity extends DuskHostActivity {
     private static native void duskCoreSetSensorOrientation(int natural, int current);
 
     private void updateSensorOrientation() {
-        Display display = getWindowManager().getDefaultDisplay();
-        int rotation = display.getRotation();
-        int orientation = getResources().getConfiguration().orientation;
+        int rotation = getDisplay().getRotation();
+        boolean appLandscape = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         boolean naturalLandscape =
                 ((rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180)
-                        && orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                        && appLandscape)
                 || ((rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270)
-                        && orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT);
+                        && !appLandscape);
         int natural = naturalLandscape ? SDL_ORIENTATION_LANDSCAPE : SDL_ORIENTATION_PORTRAIT;
-        int adjusted = rotation + (naturalLandscape ? 90 : 0);
+        int rotationDegrees = rotation * 90;
+        int adjusted = rotationDegrees + (naturalLandscape ? 90 : 0);
         int current;
         switch (adjusted % 360) {
             case 90:
@@ -97,6 +98,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
         }
         super.onCreate(state);
         updateSensorOrientation();
+        getWindow().getDecorView().post(this::updateSensorOrientation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().getDecorView().setOnApplyWindowInsetsListener((view, windowInsets) -> {
                 Insets insets = windowInsets.getInsets(WindowInsets.Type.systemBars()
@@ -105,6 +107,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
                         | WindowInsets.Type.tappableElement()
                         | WindowInsets.Type.displayCutout());
                 nativeSetSafeInsets(insets.left, insets.top, insets.right, insets.bottom);
+                updateSensorOrientation();
                 return view.onApplyWindowInsets(windowInsets);
             });
             getWindow().getDecorView().requestApplyInsets();

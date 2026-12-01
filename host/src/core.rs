@@ -204,7 +204,7 @@ impl Core for FfiCore {
     fn touch(&self, id: u64, phase: u32, x: f32, y: f32) {
         unsafe {
             let send = self._library.get::<unsafe extern "C" fn(u64, u32, f32, f32)>(
-                b"dusk_host_push_finger\0",
+                b"dusk_host_touch\0",
             ).unwrap();
             send(id, phase, x, y);
         }

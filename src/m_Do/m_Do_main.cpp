@@ -11,6 +11,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+
+extern "C" void dusk_drain_host_touches();
+
 #include "DynamicLink.h"
 #include "JSystem/JAudio2/JASAudioThread.h"
 #include "JSystem/JAudio2/JAUSoundTable.h"
@@ -180,6 +183,7 @@ bool launchUILoop() {
 
             event++;
         }
+        dusk_drain_host_touches();
 
         if (!aurora_begin_frame()) {
             DuskLog.debug("aurora_begin_frame returned false, skipping draw this frame");
@@ -307,6 +311,7 @@ void main01(void) {
         }
 
         eventsDone:;
+        dusk_drain_host_touches();
 
         if (!aurora_begin_frame()) {
             DuskLog.debug("aurora_begin_frame returned false, skipping draw this frame");

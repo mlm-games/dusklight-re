@@ -41,7 +41,8 @@ void dusk_core_frame(uint8_t *rgba, uint32_t width, uint32_t height);
 void dusk_core_shutdown(void);
 bool dusk_core_finished(void);
 void dusk_core_set_sensor_orientation(int natural_quarters, int current_quarters);
-void dusk_host_push_finger(uint64_t id, uint32_t phase, float x, float y);
+void dusk_host_touch(uint64_t id, uint32_t phase, float x, float y);
+void dusk_drain_host_touches(void);
 void dusk_host_push_key(uint32_t scancode, uint32_t down);
 
 #ifdef __cplusplus

@@ -4,6 +4,7 @@
 #include <aurora/aurora.h>
 #include <aurora/aurora_readback.h>
 #include <aurora/lib/window.hpp>
+#include "../../extern/aurora/lib/rmlui.hpp"
 #include "../../extern/aurora/lib/device.hpp"
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
@@ -11,10 +12,12 @@
 #include <dolphin/pad.h>
 #include <dusk/main.h>
 #include <dusk/dusk.h>
+#include <dusk/ui/ui.hpp>
 
 #include <atomic>
 #include <cstring>
 #include <cstdlib>
+#include <deque>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +40,8 @@ std::mutex g_frameMutex;
 uint32_t g_frameWidth = 0;
 uint32_t g_frameHeight = 0;
 PADStatus g_pad{};
+std::mutex g_touchMutex;
+std::deque<SDL_Event> g_touchQueue;
 
 void game_entry() {
     const char* backend = std::getenv("DUSK_CORE_BACKEND");
@@ -117,7 +122,7 @@ void inject_keys(const DuskHostInput* input) {
 
 extern "C" {
 
-void dusk_host_push_finger(uint64_t id, uint32_t phase, float x, float y) {
+void dusk_host_touch(uint64_t id, uint32_t phase, float x, float y) {
     SDL_Event event{};
     switch (phase) {
     case 0: event.type = SDL_EVENT_FINGER_DOWN; break;
@@ -129,8 +134,23 @@ void dusk_host_push_finger(uint64_t id, uint32_t phase, float x, float y) {
     event.tfinger.fingerID = static_cast<SDL_FingerID>(id);
     event.tfinger.x = x;
     event.tfinger.y = y;
+    event.tfinger.dx = 0.0f;
+    event.tfinger.dy = 0.0f;
     event.tfinger.pressure = 1.0f;
-    SDL_PushEvent(&event);
+    std::lock_guard<std::mutex> lock(g_touchMutex);
+    g_touchQueue.push_back(event);
+}
+
+void dusk_drain_host_touches() {
+    std::deque<SDL_Event> pending;
+    {
+        std::lock_guard<std::mutex> lock(g_touchMutex);
+        pending.swap(g_touchQueue);
+    }
+    for (auto& event : pending) {
+        aurora::rmlui::handle_event(event);
+        dusk::ui::handle_event(event);
+    }
 }
 
 void dusk_host_push_key(uint32_t scancode, uint32_t down) {
@@ -214,6 +234,10 @@ extern "C" bool dusk_core_finished() {
 }
 
 extern "C" void dusk_core_set_sensor_orientation(int natural_quarters, int current_quarters) {
+    if (std::getenv("DUSK_SENSOR_LOG") != nullptr) {
+        std::fprintf(stderr, "DUSK_SENSOR_LOG jni natural=%d current=%d\n",
+                     natural_quarters, current_quarters);
+    }
     aurora::device::set_sensor_orientation(natural_quarters, current_quarters);
 }
 
