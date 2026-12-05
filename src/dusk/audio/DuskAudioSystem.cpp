@@ -27,10 +27,11 @@ static SDL_AudioStream* PlaybackStream;
 namespace {
 bool g_hostAudio = false;
 
-// Destination of the hosted pull, filled one audio frame at a time.
-f32* g_hostBlock = nullptr;
-size_t g_hostBlockRoom = 0;
-size_t g_hostBlockUsed = 0;
+// A DSP audio frame is 7 * 80 samples, which is not a multiple of the host's
+// block size, so rendered audio carries over to the next block rather than
+// being truncated or padded with silence.
+std::vector<f32> g_hostRing;
+size_t g_hostRingRead = 0;
 }  // namespace
 
 /**
@@ -178,20 +179,24 @@ bool dusk::audio::FillHostBlock(f32* out, const int channels, const int frames) 
         return false;
     }
 
-    g_hostBlock = out;
-    g_hostBlockRoom = blockSize;
-    g_hostBlockUsed = 0;
-    while (g_hostBlockUsed < g_hostBlockRoom) {
-        if (RenderNewAudioFrame() <= 0) {
-            break;
+    size_t written = 0;
+    while (written < blockSize) {
+        if (g_hostRingRead >= g_hostRing.size()) {
+            g_hostRing.clear();
+            g_hostRingRead = 0;
+            if (RenderNewAudioFrame() <= 0) {
+                break;
+            }
         }
+        const size_t available = g_hostRing.size() - g_hostRingRead;
+        const size_t take = std::min(available, blockSize - written);
+        std::copy_n(g_hostRing.data() + g_hostRingRead, take, out + written);
+        g_hostRingRead += take;
+        written += take;
     }
-    const size_t rendered = g_hostBlockUsed;
-    g_hostBlock = nullptr;
-    g_hostBlockRoom = 0;
-    g_hostBlockUsed = 0;
-    if (rendered < blockSize) {
-        std::fill_n(out + rendered, blockSize - rendered, 0.0f);
+
+    if (written < blockSize) {
+        std::fill_n(out + written, blockSize - written, 0.0f);
     }
     return true;
 }
@@ -336,14 +341,10 @@ int RenderAudioSubframe() {
         }
     }
 
-    if (g_hostBlock != nullptr) {
-        const size_t wanted = static_cast<size_t>(DSP_SUBFRAME_SIZE) * OutChannelCount;
-        if (g_hostBlockUsed + wanted > g_hostBlockRoom) {
-            return 0;
-        }
-        std::copy_n(OutInterleaveBuffer.data(), wanted, g_hostBlock + g_hostBlockUsed);
-        g_hostBlockUsed += wanted;
-        return static_cast<int>(wanted * sizeof(f32));
+    if (g_hostAudio) {
+        g_hostRing.insert(g_hostRing.end(), OutInterleaveBuffer.data(),
+                          OutInterleaveBuffer.data() + static_cast<size_t>(DSP_SUBFRAME_SIZE) * OutChannelCount);
+        return static_cast<int>(static_cast<size_t>(DSP_SUBFRAME_SIZE) * OutChannelCount * sizeof(f32));
     }
 
     auto bytesToWrite = OutInterleaveBuffer.size_bytes();
