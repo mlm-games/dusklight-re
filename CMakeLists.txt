@@ -33,6 +33,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if (ANDROID)
     add_compile_definitions(_LIBCPP_ENABLE_EXPERIMENTAL)
+    # Android 15+ asks for 16 KB ELF page alignment, and warns on every launch
+    # while a loadable's segments are only 4 KB aligned.
+    add_link_options("-Wl,-z,max-page-size=16384")
 endif ()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
