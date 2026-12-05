@@ -4,4 +4,6 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "android")]
-fn main() {}
+fn main() {
+    dusklight_host::android_main();
+}

@@ -34,6 +34,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
     private static native void nativeSetSafeInsets(int left, int top, int right, int bottom);
     private static native void duskCoreSetSensorOrientation(int natural, int current);
     private static native void nativeSetPaused(int paused);
+    private static native void nativeAudioPaused(int paused);
     private static native void nativeSensorSample(int sensor, float x, float y, float z);
 
     private static final int SENSOR_GYRO = 0;
@@ -107,6 +108,9 @@ public final class DuskCoreActivity extends DuskHostActivity {
     @Override
     protected void onCreate(Bundle state) {
         System.loadLibrary("dusk_core_bridge");
+        // The activity's own native hooks live in the host library; NativeActivity
+        // loads it, and loading it explicitly keeps the order deterministic.
+        System.loadLibrary("main");
         SDL.setupJNI();
         SDL.initialize();
         SDL.setContext(this);
@@ -168,6 +172,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
     protected void onPause() {
         super.onPause();
         nativeSetPaused(1);
+        nativeAudioPaused(1);
         stopSensors();
     }
 
@@ -175,6 +180,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
     protected void onResume() {
         super.onResume();
         nativeSetPaused(0);
+        nativeAudioPaused(0);
         startSensors();
     }
 

@@ -615,8 +615,24 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(target_os = "android")]
 pub fn run_android(app: winit::platform::android::activity::AndroidApp) -> anyhow::Result<()> {
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
+    );
     watch_audio_pause();
     repame_shell::run_android(app, root_factory())
+}
+
+/// Pauses the host-owned output device. Called from the activity's
+/// onPause/onResume, because the runner's lifecycle queue is never dispatched
+/// while the app is suspended, which is the only moment it matters.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeAudioPaused(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    paused: i32,
+) {
+    audio::set_paused(paused != 0);
 }
 
 #[cfg(target_os = "android")]
