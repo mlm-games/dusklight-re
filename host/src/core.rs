@@ -13,6 +13,10 @@ pub trait Core {
     fn toggle_menu(&self) {}
     /// Hands the core's audio entry points to the host's output device.
     fn ensure_audio(&mut self) {}
+    /// Moves the core to a window size it was not created with.
+    fn resize(&mut self, _width: u32, _height: u32) {}
+    /// The window size the core is rendering at.
+    fn size(&self) -> (u32, u32) { (0, 0) }
 }
 
 fn log_core_state(input: &HostInput) {
@@ -168,6 +172,24 @@ impl FfiCore {
         }
     }
 
+    fn resize_fn(&self) -> unsafe extern "C" fn(u32, u32) {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn(u32, u32)>(b"dusk_core_resize\0")
+                .unwrap()
+        }
+    }
+
+    fn frame_size_fn(&self) -> unsafe extern "C" fn(*mut u32, *mut u32) {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn(*mut u32, *mut u32)>(b"dusk_core_frame_size\0")
+                .unwrap()
+        }
+    }
+
     fn audio_fill_fn(&self) -> unsafe extern "C" fn(*mut f32, u32, u32) {
         unsafe {
             *self
@@ -200,12 +222,30 @@ impl Core for FfiCore {
         unsafe { self.tick_fn()(input, dt_secs) }
     }
 
+    fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        unsafe { self.resize_fn()(width, height) }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     fn frame(&mut self, out: &mut Vec<u8>) -> (u32, u32) {
-        let width = self.width;
-        let height = self.height;
-        out.resize((width as usize) * (height as usize) * 4, 0);
-        unsafe { self.frame_fn()(out.as_mut_ptr(), width, height) }
-        (width, height)
+        let mut width = 0u32;
+        let mut height = 0u32;
+        unsafe { self.frame_size_fn()(&mut width, &mut height) }
+        if width != 0 && height != 0 {
+            self.width = width;
+            self.height = height;
+        }
+        out.resize((self.width as usize) * (self.height as usize) * 4, 0);
+        unsafe { self.frame_fn()(out.as_mut_ptr(), self.width, self.height) }
+        (self.width, self.height)
     }
 
     fn shutdown(&mut self) {

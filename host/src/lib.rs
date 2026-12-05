@@ -125,6 +125,19 @@ impl Host {
         }
     }
 
+    /// The window size the core was last told to render at.
+    fn width(&self) -> u32 {
+        self.core.size().0
+    }
+
+    fn height(&self) -> u32 {
+        self.core.size().1
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        self.core.resize(width, height);
+    }
+
     fn advance(&mut self, sched: &mut Scheduler) {
         if self.core.finished() {
             self.core.shutdown();
@@ -589,6 +602,11 @@ fn root_factory()
             let size = if cfg!(feature = "real-core") { sched.size } else { (640, 360) };
             Host::new(env_u32("DUSK_FRAME_WIDTH", size.0), env_u32("DUSK_FRAME_HEIGHT", size.1))
         });
+        // The core is created with the window size of the first frame, which on
+        // Android can be the pre-rotation size, so keep it in step after that.
+        if cfg!(feature = "real-core") && sched.size != (host.width(), host.height()) {
+            host.resize(sched.size.0, sched.size.1);
+        }
         host.advance(sched);
         host.view(sched, ctx)
     }

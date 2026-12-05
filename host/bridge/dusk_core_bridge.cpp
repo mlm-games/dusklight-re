@@ -292,6 +292,26 @@ extern "C" float dusk_core_preferred_frame_rate() {
     return dusk::presentation::preferred_frame_rate();
 }
 
+extern "C" void dusk_core_resize(uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0) {
+        return;
+    }
+    g_width = width;
+    g_height = height;
+    // Aurora sizes its framebuffer from the window, so this is what makes the
+    // game follow a window that changed after the core was created.
+    aurora::window::set_window_size(width, height);
+}
+
+extern "C" void dusk_core_frame_size(uint32_t* width, uint32_t* height) {
+    if (width != nullptr) {
+        *width = g_frameWidth;
+    }
+    if (height != nullptr) {
+        *height = g_frameHeight;
+    }
+}
+
 }  // extern "C"
 
 
@@ -343,6 +363,9 @@ extern "C" void dusk_core_frame(uint8_t* rgba, uint32_t width, uint32_t height) 
         return;
     }
     std::lock_guard<std::mutex> lock(g_frameMutex);
+    if (width < g_frameWidth || height < g_frameHeight) {
+        return;
+    }
     if (g_frameWidth == 0 || g_frameHeight == 0 || g_frame.size() < static_cast<size_t>(g_frameWidth) * g_frameHeight * 4) {
         return;
     }

@@ -54,6 +54,10 @@ void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels);
 int dusk_core_audio_channels(void);
 /* the frame rate the core locks its simulation to; 0 means uncapped */
 float dusk_core_preferred_frame_rate(void);
+/* makes the game follow a window that changed after the core was created */
+void dusk_core_resize(uint32_t width, uint32_t height);
+/* the frame size the core actually rendered last */
+void dusk_core_frame_size(uint32_t* width, uint32_t* height);
 
 #ifdef __cplusplus
 }
