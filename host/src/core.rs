@@ -220,6 +220,7 @@ impl Core for FfiCore {
         crate::audio::ensure_output();
     }
 
+
     fn finished(&self) -> bool {
         unsafe {
             let finished = self._library.get::<unsafe extern "C" fn() -> bool>(

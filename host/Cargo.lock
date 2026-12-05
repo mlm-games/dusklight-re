@@ -1341,6 +1341,7 @@ dependencies = [
  "log",
  "repame-shell",
  "repose-core",
+ "repose-platform",
  "repose-render-wgpu",
  "repose-text",
  "repose-ui",

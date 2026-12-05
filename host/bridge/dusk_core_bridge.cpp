@@ -9,18 +9,22 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_thread.h>
 #if defined(__ANDROID__)
 #include <SDL3/SDL_system.h>
-#include <SDL3/SDL_log.h>
 #endif
 #include <dolphin/pad.h>
 #include <dusk/audio/DuskAudioSystem.h>
+#include <dusk/presentation.hpp>
 #include <dusk/main.h>
 #include <dusk/dusk.h>
 #include <dusk/ui/ui.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <cstdlib>
 #include <deque>
 #include <string>
@@ -125,6 +129,39 @@ void inject_keys(const DuskHostInput* input) {
 
 }
 
+namespace {
+// The game advances the world once per rendered frame, so the host has to keep
+// the game's frame rate at the rate the game asks for. Without this the host
+// presents as fast as the device allows and the world runs faster than real time.
+std::atomic<int64_t> g_nextFrameTicks{0};
+
+int64_t now_ticks() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void pace_frame() {
+    const double fps = dusk::presentation::preferred_frame_rate();
+    const double interval = fps > 0.0 ? 1.0 / fps : 0.0;
+    const int64_t intervalNs = static_cast<int64_t>(interval * 1e9);
+    if (intervalNs <= 0) {
+        g_nextFrameTicks.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    // Keep the planned wake time as the reference so the work a frame takes
+    // does not add to its own period, and so the cadence cannot drift.
+    const int64_t planned = g_nextFrameTicks.load(std::memory_order_relaxed);
+    const int64_t now = now_ticks();
+    const int64_t next = planned == 0 ? now + intervalNs : planned + intervalNs;
+    if (now < next) {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(next - now));
+    }
+    g_nextFrameTicks.store(next, std::memory_order_relaxed);
+}
+}  // namespace
+
 extern "C" {
 
 void dusk_host_touch(uint64_t id, uint32_t phase, float x, float y) {
@@ -147,6 +184,11 @@ void dusk_host_touch(uint64_t id, uint32_t phase, float x, float y) {
 }
 
 void dusk_drain_host_touches() {
+    // Runs on the game's own thread once per frame, which is where the frame
+    // rate has to be capped: the game advances the world one tick per frame, so
+    // the host's presentation rate is what sets the world's speed.
+    pace_frame();
+
     std::deque<SDL_Event> pending;
     {
         std::lock_guard<std::mutex> lock(g_touchMutex);
@@ -246,7 +288,12 @@ extern "C" int dusk_core_audio_channels() {
     return dusk::audio::HostChannelCount();
 }
 
+extern "C" float dusk_core_preferred_frame_rate() {
+    return dusk::presentation::preferred_frame_rate();
+}
+
 }  // extern "C"
+
 
 extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
     if (g_gameThread.joinable()) {

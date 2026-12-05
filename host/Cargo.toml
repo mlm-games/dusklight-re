@@ -23,6 +23,7 @@ real-core = []
 repame-shell = { path = "/home/ymsr/Documents/Repos/repame/crates/repame-shell" }
 repose-core = "0.35"
 repose-render-wgpu = "0.35"
+repose-platform = { version = "0.35", features = ["gamepad"] }
 repose-text = "0.35"
 repose-ui = "0.35"
 wgpu = "30"

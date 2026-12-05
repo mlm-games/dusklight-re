@@ -7,7 +7,6 @@
 #include <algorithm>
 
 namespace dusk::presentation {
-namespace {
 
 float preferred_frame_rate() {
     if (getTransientSettings().turboMode) {
@@ -24,8 +23,6 @@ float preferred_frame_rate() {
         return 0.0f;
     }
 }
-
-}  // namespace
 
 void update_frame_rate_preference() {
     borealis::presentation::set_preferred_frame_rate(preferred_frame_rate());

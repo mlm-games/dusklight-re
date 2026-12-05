@@ -52,6 +52,8 @@ void dusk_host_sensor_sample(int sensor, float x, float y, float z);
 /* the host owns the output device and pulls rendered audio blocks itself */
 void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels);
 int dusk_core_audio_channels(void);
+/* the frame rate the core locks its simulation to; 0 means uncapped */
+float dusk_core_preferred_frame_rate(void);
 
 #ifdef __cplusplus
 }
