@@ -897,6 +897,7 @@ void AIStopDMA(void) {
     STUB_LOG();
 }
 
+#ifndef DUSK_RECKO_GX
 #pragma mark GX
 #include <dolphin/gx.h>
 
@@ -999,6 +1000,7 @@ void GXSetMisc(GXMiscToken token, u32 val) {
     STUB_LOG();
 }
 
+#endif
 #pragma mark KPAD
 // is this actually used?
 extern "C" void KPADDisableDPD(s32) {

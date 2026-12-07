@@ -38,6 +38,77 @@
 
 int game_main(int argc, char* argv[]);
 
+#ifdef DUSK_RECKO_GX
+extern void* MEM1Start;
+extern void* MEM1End;
+
+struct ReckoMem1Info {
+    uintptr_t base;
+    uintptr_t size;
+};
+
+extern "C" {
+typedef ReckoMem1Info (*ReckoMem1Provider)();
+void recko_gx_set_mem1_provider(ReckoMem1Provider provider);
+int recko_gx_readback_rgba8(uint8_t* dst, uint32_t capacity, uint32_t* width, uint32_t* height);
+}
+
+static ReckoMem1Info recko_mem1_info() {
+    auto* begin = static_cast<uint8_t*>(MEM1Start);
+    auto* end = static_cast<uint8_t*>(MEM1End);
+    return {reinterpret_cast<uintptr_t>(begin), static_cast<uintptr_t>(end - begin)};
+}
+
+#endif
+
+static void dump_shot_if_due(uint32_t w, uint32_t h, const uint8_t* rgba) {
+    static uint32_t frames = 0;
+    static const char* shot_path = std::getenv("DUSK_SHOT_PATH");
+    if (shot_path == nullptr) {
+        return;
+    }
+    static const uint32_t shot_frame = [] {
+        const char* v = std::getenv("DUSK_SHOT_FRAME");
+        return v != nullptr ? static_cast<uint32_t>(std::atoi(v)) : 300;
+    }();
+    if (++frames < shot_frame || w == 0 || h == 0) {
+        return;
+    }
+    if (FILE* f = std::fopen(shot_path, "wb")) {
+        std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+        for (uint32_t y = 0; y < h; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t* px = rgba + (static_cast<size_t>(y) * w + x) * 4;
+                std::fputc(px[0], f);
+                std::fputc(px[1], f);
+                std::fputc(px[2], f);
+            }
+        }
+        std::fclose(f);
+        std::fprintf(stderr, "DUSK_SHOT wrote %s (%ux%u)\n", shot_path, w, h);
+    }
+}
+
+
+#ifdef DUSK_RECKO_GX
+extern "C" {
+GXRenderModeObj GXNtsc480IntDf = {
+    VI_TVMODE_NTSC_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF, 0, 0,
+    {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6},
+    {8, 8, 10, 12, 10, 8, 8},
+};
+GXRenderModeObj GXNtsc480Int = {
+    VI_TVMODE_NTSC_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF, 0, 0,
+    {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6},
+    {0, 0, 21, 22, 21, 0, 0},
+};
+} // extern "C"
+
+namespace aurora::gx {
+void copy_tex(const void*, bool) noexcept {}
+} // namespace aurora::gx
+#endif
+
 namespace {
 
 std::thread g_gameThread;
@@ -335,14 +406,24 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
         uint32_t w = 0;
         uint32_t h = 0;
         static std::vector<uint8_t> pixels(4096 * 2160 * 4);
+#ifdef DUSK_RECKO_GX
+        if (recko_gx_readback_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h) == 0) {
+            return;
+        }
+#else
         if (!aurora_read_swapchain_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h)) {
             return;
         }
+#endif
+        dump_shot_if_due(w, h, pixels.data());
         std::lock_guard<std::mutex> lock(g_frameMutex);
         g_frame.assign(pixels.begin(), pixels.begin() + static_cast<size_t>(w) * h * 4);
         g_frameWidth = w;
         g_frameHeight = h;
     });
+#ifdef DUSK_RECKO_GX
+    recko_gx_set_mem1_provider(&recko_mem1_info);
+#endif
     g_gameThread = std::thread(game_entry);
 }
 
