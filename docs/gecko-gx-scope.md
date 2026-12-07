@@ -1,11 +1,11 @@
-# Gecko GX subcrate — scope
+# Recko GX subcrate — scope
 
-Replace Aurora's C++ GX layer with a Rust one built on Gecko's, so the
+Replace Aurora's C++ GX layer with a Rust one built on Recko's, so the
 Dusklight core can eventually compile to wasm and present zero-copy
 through Repose's wgpu device.
 
-Home is the fork, not a vendored crate: `mlm-games/gecko` ("recko",
-cloned at `~/Documents/Repos/gecko`). A vendored copy inside repame
+Home is the fork, not a vendored crate: `mlm-games/recko`,
+cloned at `~/Documents/Repos/recko`). A vendored copy inside repame
 would sever upstream history, mix GPL-3 into repame's MPL-2.0
 workspace, and duplicate the `host`/`mmio` types. In the fork the GX
 work evolves beside the code it modifies; repame depends on recko the
@@ -18,11 +18,11 @@ Status: P0 done — `backend-wgpu` and `web` moved to wgpu 30
 
 Aurora is C++ on Dawn + SDL: native-only, and in the Repose host every
 frame pays a GPU→CPU readback plus two CPU copies plus a CPU→GPU upload.
-Gecko's GX is Rust on wgpu, already proven in the browser
+Recko's GX is Rust on wgpu, already proven in the browser
 (`crates/web`, wgpu + winit-web). One wgpu device end to end removes the
 readback structurally instead of optimizing around it.
 
-License: Gecko is GPL-3, Dusklight is CC0. Combined work is GPL-3.
+License: Recko is GPL-3, Dusklight is CC0. Combined work is GPL-3.
 Accepted.
 
 ## TP's GX surface (game code, `src/`)
@@ -58,9 +58,9 @@ What matters in that list:
 - `GXCreateFrameBuffer`/`GXDestroyCopyTex`/`GXDestroyTexObj`:
   offscreen/copy-texture bookkeeping the shim owns.
 
-## Gecko coverage (local tree)
+## Recko coverage (local tree)
 
-- `crates/gecko/src/flipper/gx` (~6.5k lines): full FIFO drain
+- `crates/recko/src/flipper/gx` (~6.5k lines): full FIFO drain
   (CP/XF/BP opcodes, LOAD_INDX, CALL_DL), vertex decode (incl. JIT
   behind feature flag), TEV state + konst/indirect, texture decode
   (1.3k lines), EFB/XFB composition and copy handling.
@@ -74,8 +74,8 @@ What matters in that list:
 - `RamView` already borrows MEM1/MEM2 slices by physical address with
   per-page generations — texture-change detection keys off that.
 - `crates/web` is a working wasm build (default-features=false kills
-  the Cranelift JITs). TP renders in Gecko: `images/twilight.png`.
-- Caveat from Gecko's own README: most games have some visual
+  the Cranelift JITs). TP renders in Recko: `images/twilight.png`.
+- Caveat from Recko's own README: most games have some visual
   glitches. Aurora remains the accuracy oracle; expect a parity-fix
   tail, measured frame-by-frame.
 
@@ -118,9 +118,9 @@ What matters in that list:
 
 ## Open questions
 
-- Recko crate layout: keep `gecko`/`backend-wgpu` names, or rename
-  for the fork? (Kept for now; shim crate name TBD at P1.)
+- Recko crate layout: `recko`/`backend-wgpu` crate names kept; shim crate
+  name TBD at P1.
 - Does P2's harness live in dusklight-re (CMake vs RustGX behind
   `cfg`) or as a standalone Rust binary driving the C++ core?
-- EFB scale on mobile: Gecko supports 1–4×; Aurora parity wants
+- EFB scale on mobile: Recko supports 1–4×; Aurora parity wants
   internal resolution from game settings plumbed through.
