@@ -21,11 +21,11 @@ real-core = []
 
 [dependencies]
 repame-shell = "0.3"
-repose-core = "0.35"
-repose-render-wgpu = "0.35"
-repose-platform = { version = "0.35", features = ["gamepad"] }
-repose-text = "0.35"
-repose-ui = "0.35"
+repose-core = "0.38"
+repose-render-wgpu = "0.38"
+repose-platform = { version = "0.38", features = ["gamepad"] }
+repose-text = "0.38"
+repose-ui = "0.38"
 wgpu = "30"
 anyhow = "1"
 log = "0.4"
