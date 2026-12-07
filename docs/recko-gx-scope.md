@@ -13,6 +13,13 @@ way it depends on repose/renamite.
 
 Status: P0 done — `backend-wgpu` and `web` moved to wgpu 30
 (egui 0.38), desktop + wasm32 checks green (fork commit `67e7a6b`).
+P1 done — `crates/gxapi` (`recko-gxapi`) implements the GX API as
+FIFO packing into `GraphicsProcessor` (state setters, lights, TEV,
+textures/TLUT, immediate-mode vertices, copy-tex, display lists;
+metrics/debug are stubs, sphere/cylinder generation deferred).
+Unit test drives a textured triangle shim → FIFO → processor →
+sink: one draw, three verts, texture uploaded (fork commit
+`5bd2a43`). Next: P2 parity harness against the Aurora oracle.
 
 ## Why
 
