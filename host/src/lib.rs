@@ -10,6 +10,7 @@ use repose_core::input::{
 };
 use repose_core::runtime::Scheduler;
 use repose_core::{Modifier, View};
+use repame_shell::MotionSource;
 use repose_render_wgpu::Callback;
 use repose_ui::{ViewExt, ZStack};
 use web_time::Instant;
@@ -66,6 +67,7 @@ struct Host {
     pending_axis: i8,
     touch_menu_pending: Rc<Cell<usize>>,
     staging: Rc<RefCell<repame_shell::Staging>>,
+    motion: repame_shell::MotionPoller,
     touch_positions: std::collections::HashMap<u64, (f32, f32)>,
     stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
@@ -119,6 +121,7 @@ impl Host {
             pending_axis: 0,
             touch_menu_pending: Rc::default(),
             staging: repame_shell::Staging::shared(),
+            motion: repame_shell::MotionPoller::new(),
             touch_positions: std::collections::HashMap::new(),
             stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
@@ -157,6 +160,11 @@ impl Host {
         self.input = input::sample(sched, &mut self.pointer, force_focus);
         input::apply_injected_pad(&mut self.input, &self.injected_pad);
         self.update_nav(sched);
+        self.motion.poll();
+        if let Some(motion) = self.motion.source(repose_core::input::GamepadId(0)).sample() {
+            self.core.gyro(motion.angular_velocity);
+            self.core.accel(motion.acceleration);
+        }
 
         if !sched.window_focused && !force_focus {
             if self.focused_prev {

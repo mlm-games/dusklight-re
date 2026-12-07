@@ -13,9 +13,6 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.Display;
-import android.hardware.Sensor;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.view.Surface;
 import android.view.WindowInsets;
 import java.util.ArrayList;
@@ -35,29 +32,6 @@ public final class DuskCoreActivity extends DuskHostActivity {
     private static native void duskCoreSetSensorOrientation(int natural, int current);
     private static native void nativeSetPaused(int paused);
     private static native void nativeAudioPaused(int paused);
-    private static native void nativeSensorSample(int sensor, float x, float y, float z);
-
-    private static final int SENSOR_GYRO = 0;
-    private static final int SENSOR_ACCEL = 1;
-
-    private SensorManager sensorManager;
-    private final SensorEventListener sensorListener = new SensorEventListener() {
-        @Override
-        public void onSensorChanged(android.hardware.SensorEvent event) {
-            int sensor = SENSOR_GYRO;
-            if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
-                sensor = SENSOR_ACCEL;
-            } else if (event.sensor.getType() != Sensor.TYPE_GYROSCOPE) {
-                return;
-            }
-            nativeSensorSample(sensor, event.values[0], event.values[1], event.values[2]);
-        }
-
-        @Override
-        public void onAccuracyChanged(Sensor sensor, int accuracy) {
-        }
-    };
-
     private void updateSensorOrientation() {
         int rotation = getDisplay().getRotation();
         boolean appLandscape = getResources().getConfiguration().orientation
@@ -173,7 +147,6 @@ public final class DuskCoreActivity extends DuskHostActivity {
         super.onPause();
         nativeSetPaused(1);
         nativeAudioPaused(1);
-        stopSensors();
     }
 
     @Override
@@ -181,28 +154,6 @@ public final class DuskCoreActivity extends DuskHostActivity {
         super.onResume();
         nativeSetPaused(0);
         nativeAudioPaused(0);
-        startSensors();
-    }
-
-    private void startSensors() {
-        if (sensorManager == null) {
-            sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
-        }
-        if (sensorManager == null) {
-            return;
-        }
-        for (int type : new int[] {Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ACCELEROMETER}) {
-            Sensor sensor = sensorManager.getDefaultSensor(type);
-            if (sensor != null) {
-                sensorManager.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-        }
-    }
-
-    private void stopSensors() {
-        if (sensorManager != null) {
-            sensorManager.unregisterListener(sensorListener);
-        }
     }
 
     @Override

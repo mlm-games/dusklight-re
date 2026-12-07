@@ -46,8 +46,9 @@ void dusk_drain_host_touches(void);
 void dusk_host_push_key(uint32_t scancode, uint32_t down);
 void dusk_host_pause(int paused);
 void dusk_host_rumble(uint16_t low_freq, uint16_t high_freq, uint16_t duration_ms);
-/* sensor: 0 = gyro, 1 = accelerometer */
-void dusk_host_sensor_sample(int sensor, float x, float y, float z);
+/* device-frame motion samples, radians per second and metres per second squared */
+void dusk_host_gyro(float x, float y, float z);
+void dusk_host_accel(float x, float y, float z);
 
 /* the host owns the output device and pulls rendered audio blocks itself */
 void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels);

@@ -4218,6 +4218,7 @@ dependencies = [
  "glam",
  "js-sys",
  "log",
+ "ndk-sys 0.6.0+11769913",
  "repame-input",
  "repame-save",
  "repame-sim",

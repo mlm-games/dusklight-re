@@ -10,6 +10,8 @@ pub trait Core {
     fn shutdown(&mut self);
     fn finished(&self) -> bool { false }
     fn touch(&self, _id: u64, _phase: u32, _x: f32, _y: f32) {}
+    fn gyro(&mut self, _angular_velocity: glam::Vec3) {}
+    fn accel(&mut self, _acceleration: glam::Vec3) {}
     fn toggle_menu(&self) {}
     /// Hands the core's audio entry points to the host's output device.
     fn ensure_audio(&mut self) {}
@@ -199,6 +201,24 @@ impl FfiCore {
         }
     }
 
+    fn gyro_fn(&self) -> unsafe extern "C" fn(f32, f32, f32) {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn(f32, f32, f32)>(b"dusk_host_gyro\0")
+                .unwrap()
+        }
+    }
+
+    fn accel_fn(&self) -> unsafe extern "C" fn(f32, f32, f32) {
+        unsafe {
+            *self
+                ._library
+                .get::<unsafe extern "C" fn(f32, f32, f32)>(b"dusk_host_accel\0")
+                .unwrap()
+        }
+    }
+
     fn audio_channels_fn(&self) -> unsafe extern "C" fn() -> i32 {
         unsafe {
             *self
@@ -260,6 +280,16 @@ impl Core for FfiCore {
         crate::audio::ensure_output();
     }
 
+
+    fn gyro(&mut self, angular_velocity: glam::Vec3) {
+        unsafe {
+            self.gyro_fn()(angular_velocity.x, angular_velocity.y, angular_velocity.z)
+        }
+    }
+
+    fn accel(&mut self, acceleration: glam::Vec3) {
+        unsafe { self.accel_fn()(acceleration.x, acceleration.y, acceleration.z) }
+    }
 
     fn finished(&self) -> bool {
         unsafe {

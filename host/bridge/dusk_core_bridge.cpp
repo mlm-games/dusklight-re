@@ -275,9 +275,14 @@ void dusk_host_rumble(uint16_t low_freq, uint16_t high_freq, uint16_t duration_m
 #endif
 }
 
-void dusk_host_sensor_sample(int sensor, float x, float y, float z) {
+extern "C" void dusk_host_gyro(float x, float y, float z) {
     const float data[3] = {x, y, z};
-    aurora::device::set_host_sensor_sample(static_cast<SDL_SensorType>(sensor), data);
+    aurora::device::set_host_sensor_sample(SDL_SENSOR_GYRO, data);
+}
+
+extern "C" void dusk_host_accel(float x, float y, float z) {
+    const float data[3] = {x, y, z};
+    aurora::device::set_host_sensor_sample(SDL_SENSOR_ACCEL, data);
 }
 
 extern "C" void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels) {
@@ -438,9 +443,4 @@ Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSetPaused(
     dusk_host_pause(paused);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSensorSample(
-    JNIEnv*, jclass, jint sensor, jfloat x, jfloat y, jfloat z) {
-    dusk_host_sensor_sample(sensor, x, y, z);
-}
 #endif
