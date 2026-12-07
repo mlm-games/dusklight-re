@@ -20,7 +20,7 @@ android_logger = "0.15"
 real-core = []
 
 [dependencies]
-repame-shell = { path = "/home/ymsr/Documents/Repos/repame/crates/repame-shell" }
+repame-shell = "0.3"
 repose-core = "0.35"
 repose-render-wgpu = "0.35"
 repose-platform = { version = "0.35", features = ["gamepad"] }
