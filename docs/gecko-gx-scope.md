@@ -1,9 +1,18 @@
 # Gecko GX subcrate — scope
 
-Replace Aurora's C++ GX layer with a Rust one built on Gecko's
-(`~/Documents/Games/repame/gecko`), so the Dusklight core can eventually
-compile to wasm and present zero-copy through Repose's wgpu device.
-Scoping only; no code yet.
+Replace Aurora's C++ GX layer with a Rust one built on Gecko's, so the
+Dusklight core can eventually compile to wasm and present zero-copy
+through Repose's wgpu device.
+
+Home is the fork, not a vendored crate: `mlm-games/gecko` ("recko",
+cloned at `~/Documents/Repos/gecko`). A vendored copy inside repame
+would sever upstream history, mix GPL-3 into repame's MPL-2.0
+workspace, and duplicate the `host`/`mmio` types. In the fork the GX
+work evolves beside the code it modifies; repame depends on recko the
+way it depends on repose/renamite.
+
+Status: P0 done — `backend-wgpu` and `web` moved to wgpu 30
+(egui 0.38), desktop + wasm32 checks green (fork commit `67e7a6b`).
 
 ## Why
 
@@ -95,9 +104,9 @@ What matters in that list:
 
 ## Phasing
 
-- P0: fork `gecko` gx + `backend-wgpu` into a `repame-gx` crate
-  (strip PPC/DVD/DSP/JIT; keep `flipper::gx`, `host`, `mmio` views).
-  Bump wgpu to 30. GPL-3 headers retained.
+- P0: done in the fork (see Status). Remaining trim: feature-gate or
+  drop emulator-only crates (PPC JIT, DVD, DSP, debugger) from the
+  default build so recko consumers pull only gx/host/mmio/backend.
 - P1: shim state setters + one textured quad, golden-frame compared
   against Aurora rendering the same calls.
 - P2: parity harness — same core build, both GX backends behind a
@@ -109,7 +118,8 @@ What matters in that list:
 
 ## Open questions
 
-- Home for the crate: repame workspace vs standalone repo.
+- Recko crate layout: keep `gecko`/`backend-wgpu` names, or rename
+  for the fork? (Kept for now; shim crate name TBD at P1.)
 - Does P2's harness live in dusklight-re (CMake vs RustGX behind
   `cfg`) or as a standalone Rust binary driving the C++ core?
 - EFB scale on mobile: Gecko supports 1–4×; Aurora parity wants
