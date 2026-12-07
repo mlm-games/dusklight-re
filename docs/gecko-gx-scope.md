@@ -1,0 +1,116 @@
+# Gecko GX subcrate — scope
+
+Replace Aurora's C++ GX layer with a Rust one built on Gecko's
+(`~/Documents/Games/repame/gecko`), so the Dusklight core can eventually
+compile to wasm and present zero-copy through Repose's wgpu device.
+Scoping only; no code yet.
+
+## Why
+
+Aurora is C++ on Dawn + SDL: native-only, and in the Repose host every
+frame pays a GPU→CPU readback plus two CPU copies plus a CPU→GPU upload.
+Gecko's GX is Rust on wgpu, already proven in the browser
+(`crates/web`, wgpu + winit-web). One wgpu device end to end removes the
+readback structurally instead of optimizing around it.
+
+License: Gecko is GPL-3, Dusklight is CC0. Combined work is GPL-3.
+Accepted.
+
+## TP's GX surface (game code, `src/`)
+
+158 distinct `GX*` functions called. By family: Set\* 63, Get\* 14,
+Init\* 12, Tex\* 11, Position\* 9, Load\* 6, metrics Read/Clear/Set 15,
+Tev\* 4, Draw\* 3, rest singletons.
+
+What matters in that list:
+
+- Core draw path dominates call volume: `GXSetVtxDesc` (151),
+  `GXSetVtxAttrFmt` (148), `GXPosition*`, `GXTexCoord*`, `GXBegin/End`
+  (84/82), `GXCallDisplayList`.
+- TEV is everywhere: `GXSetTevColor/Order/ColorOp/AlphaOp/ColorIn/
+  AlphaIn/KColor/KonstSel/Indirect` — indirect texturing included
+  (`GXSetNumIndStages`, `GXSetIndTexMtx`).
+- Texture objects are first-class: `GXInitTexObj/CI/LOD`,
+  `GXInitTlutObj/Data`, `GXLoadTexObj/Tlut`, `GXCopyTex`,
+  `GXInvalidateTexAll`, copy clamp/filter, tex-copy src/dst.
+- Lighting/channel state: `GXSetNumChans`, `GXSetChanCtrl`,
+  `GXLoadLightObjImm`, `GXInitLight*` (6 variants), amb/mat colors.
+- Fog (`GXSetFog`, `GXSetFogRangeAdj`), blend, z-mode/compare, cull,
+  scissor/viewport/projection, clip mode — all standard BP/XF state.
+- 14 `GXGet*` queries the shim must answer from mirrored state:
+  projection, scissor, viewport, texobj dims/wrap/tlut, Y-scale,
+  fifo base/size, num XFB lines, current thread.
+- Metric/debug/fifo-object surface (`GXRead*Metric`, `GXSet*Metric`,
+  `GXClear*Metric`, `GXPush/PopDebugGroup`, `GXSetVerify*`,
+  `GXGetCurrentGXThread`, `GXSetDrawDoneCallback`,
+  `GXSetDrawSyncCallback`, `GXWaitDrawDone`, `GXDrawDone`,
+  `GXFlush`, `GXAbortFrame`): no-ops or immediate-drain equivalents in
+  a source-level shim. `GXPeekZ` needs an EFB depth readback hook.
+- `GXCreateFrameBuffer`/`GXDestroyCopyTex`/`GXDestroyTexObj`:
+  offscreen/copy-texture bookkeeping the shim owns.
+
+## Gecko coverage (local tree)
+
+- `crates/gecko/src/flipper/gx` (~6.5k lines): full FIFO drain
+  (CP/XF/BP opcodes, LOAD_INDX, CALL_DL), vertex decode (incl. JIT
+  behind feature flag), TEV state + konst/indirect, texture decode
+  (1.3k lines), EFB/XFB composition and copy handling.
+- `crates/backend-wgpu` (~8k lines): `RenderSink` impls
+  (`ThreadedSink`, `InlineSink`), WESL uber-shader with per-draw
+  specialization constants, pipeline + shader caches on disk.
+- `InlineSink::new(device, queue, format)` takes an external wgpu
+  device/queue — Repose can own both. `GxRenderer::efb_view()` exposes
+  the finished EFB texture for sampling: present = Repose draws that
+  texture. No surface ownership, no readback.
+- `RamView` already borrows MEM1/MEM2 slices by physical address with
+  per-page generations — texture-change detection keys off that.
+- `crates/web` is a working wasm build (default-features=false kills
+  the Cranelift JITs). TP renders in Gecko: `images/twilight.png`.
+- Caveat from Gecko's own README: most games have some visual
+  glitches. Aurora remains the accuracy oracle; expect a parity-fix
+  tail, measured frame-by-frame.
+
+## Gaps to build
+
+1. **GX API shim** (the new Rust code): implement the 158 functions as
+   FIFO/register writes into `GraphicsProcessor` (reuse Aurora's
+   `lib/dolphin/gx` packing as the byte-layout reference), plus shim-
+   owned `GXTexObj`/`GXTlutObj` mirrors for the `GXGetTexObj*`
+   queries and CPU-side texture uploads (`GXLoadTexObj` copies texel
+   data from game memory; TLUT likewise).
+2. **Memory adaptation**: `GraphicsProcessor::drain_fifo` takes
+   `&mut Mmio<GC>` which owns `Vec<u8>` RAM. The core's MEM1/MEM2 are
+   C++ arenas with stable addresses — fork the gx crate and rebase
+   `Mmio` reads/writes on borrowed `RamView` slices + shim-owned EFB
+   buffers, or the shim copies buffers lazily per texture upload
+   (hash-detected, like the emulator) and only borrows for vertex
+   fetches. Vertex data is the hot path; decide by measuring.
+3. **EFB/XFB semantics**: `GXCopyTex` → sink copy actions;
+   `GXPeekZ` → `peek_efb_depth` (exists); XFB present pacing becomes
+   "when Repose records", not VI-driven.
+4. **wgpu 29 → 30**: backend-wgpu pins wgpu 29, Repose 0.38 uses 30.
+   The fork bumps and absorbs API breakage in ~8k lines.
+5. **Cache sharing**: `save_shader_cache`/`save_pipeline_cache`
+   exist; decide whether Repose keeps its own or shares the directory.
+
+## Phasing
+
+- P0: fork `gecko` gx + `backend-wgpu` into a `repame-gx` crate
+  (strip PPC/DVD/DSP/JIT; keep `flipper::gx`, `host`, `mmio` views).
+  Bump wgpu to 30. GPL-3 headers retained.
+- P1: shim state setters + one textured quad, golden-frame compared
+  against Aurora rendering the same calls.
+- P2: parity harness — same core build, both GX backends behind a
+  switch, screenshot diff per scene (launcher, intro, field, pause).
+- P3: full TP sweep; fix divergences (Aurora's `texture_convert.cpp`
+  and bluewake's aurora patch set are the reference bug lists).
+- P4: wasm — Repose web runner + repame audio/input on web; the
+  `crates/web` build is the existence proof, not the template.
+
+## Open questions
+
+- Home for the crate: repame workspace vs standalone repo.
+- Does P2's harness live in dusklight-re (CMake vs RustGX behind
+  `cfg`) or as a standalone Rust binary driving the C++ core?
+- EFB scale on mobile: Gecko supports 1–4×; Aurora parity wants
+  internal resolution from game settings plumbed through.
