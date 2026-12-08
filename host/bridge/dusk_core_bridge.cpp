@@ -21,6 +21,7 @@
 #include <dusk/dusk.h>
 #include <dusk/ui/ui.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -410,6 +411,7 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
         if (recko_gx_readback_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h) == 0) {
             return;
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(6));
 #else
         if (!aurora_read_swapchain_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h)) {
             return;

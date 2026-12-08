@@ -83,6 +83,9 @@ set(AURORA_ENABLE_RMLUI ON CACHE BOOL "Enable RmlUi UI support" FORCE)
 option(DUSK_RECKO_GX "Use recko-gxapi for the GX API instead of aurora wrappers" OFF)
 if(DUSK_RECKO_GX)
     set(AURORA_RECKO_GX ON CACHE BOOL "" FORCE)
+    if(ANDROID)
+        set(ENV{PKG_CONFIG_LIBDIR} /nonexistent-pkgconfig-xyz)
+    endif()
     set(RECKO_DIR "${CMAKE_SOURCE_DIR}/../../../Repos/recko" CACHE PATH "recko checkout containing crates/gxapi")
     find_program(CARGO_EXECUTABLE cargo REQUIRED)
     if(ANDROID)
@@ -104,7 +107,7 @@ if(DUSK_RECKO_GX)
     add_custom_command(OUTPUT ${RECKO_LIB}
         COMMAND ${CMAKE_COMMAND} -E env ${RECKO_CARGO_ENV} ${CARGO_EXECUTABLE} build --release -p recko-gxapi ${RECKO_TARGET_ARG}
         WORKING_DIRECTORY ${RECKO_DIR}
-        DEPENDS ${RECKO_DIR}/crates/gxapi/src/lib.rs ${RECKO_DIR}/crates/gxapi/src/cabi.rs ${RECKO_DIR}/crates/gxapi/Cargo.toml
+        DEPENDS ${RECKO_DIR}/crates/gxapi/src/lib.rs ${RECKO_DIR}/crates/gxapi/src/cabi.rs ${RECKO_DIR}/crates/gxapi/Cargo.toml ${RECKO_DIR}/crates/recko/src/flipper/gx/fifo.rs ${RECKO_DIR}/crates/backend-wgpu/src/lib.rs
         COMMENT "Building recko-gxapi")
     add_custom_target(recko_gxapi_build DEPENDS ${RECKO_LIB})
     add_library(recko_gxapi STATIC IMPORTED GLOBAL)
