@@ -19,11 +19,25 @@ arrays are little-endian (flag on the packet) and decoded as such;
 EFB copies never write back to RAM in shim mode (Aurora semantics,
 GPU cache only); fog is implemented (BP decode, draw state, shader,
 range adjustment); present is async (double-buffered capture, no
-blocking polls, game thread owns drains/snapshots). Known gaps:
-sky/character textures intermittently bind stale snapshots (texture
-lifecycle race vs game-thread loads), line/point expansion not
-implemented (Aurora expands in-shader; recko draws 1px), sphere
-generation deferred. Next: P2 parity harness against the Aurora
+blocking polls, game thread owns drains/snapshots). The shim builds
+scalar-only (Cranelift JIT feature off: device-loss correlation on
+Adreno, scalar path is the long-term decode); depth peeks are
+synchronous reads behind a 100ms same-point cache. Line/point
+expansion is implemented CPU-side in the processor (BP 0x22 sizes,
+Aurora's screen-space math applied to `pos_view` via the projection
+diagonal). Recko-gxapi gained external-device injection and an EFB
+texture accessor (`recko_gx_set_external_device`,
+`recko_gx_efb_texture`, `recko_gx_copy_efb_to_texture`) for a
+same-process Rust host to present GPU-side with no readback; the
+remaining zero-copy step is host linkage (recko-gxapi linked into
+the host binary sharing Repose's wgpu device, deferred core init
+until the device exists, viewport samples the EFB texture). Steady
+state is ~4 fps on the phone (scalar decode bound). Known defects:
+the sky dome renders black/white by segment (inputs verified sane:
+verts, colors, texgen, fog; culling and alpha-discard ruled out by
+experiment; suspect is the dome's bump-stage TEV chain), the horse
+model shades blown-white/spotted, and long runs intermittently lose
+the Adreno device. Next: P2 parity harness against the Aurora
 oracle, screenshot-diffed per scene.
 
 ## Why
@@ -123,9 +137,8 @@ What matters in that list:
 - P2: parity harness — same core build, both GX backends behind a
   switch, screenshot diff per scene (launcher, intro, field, pause).
   Remaining known defects to burn down here: sky/character texture
-  bind races, line/point expansion, JIT vertex path device
-  verification (LE + stale-cache fixes are in; scalar fallback is
-  automatic on compile/resolve failure).
+  bind races and the sky/horse shading defects above. Line/point
+  expansion is done; the JIT vertex path is out (scalar only).
 - P3: full TP sweep; fix divergences (Aurora's `texture_convert.cpp`
   and bluewake's aurora patch set are the reference bug lists).
 - P4: wasm — Repose web runner + repame audio/input on web; the
