@@ -11,15 +11,20 @@ workspace, and duplicate the `host`/`mmio` types. In the fork the GX
 work evolves beside the code it modifies; repame depends on recko the
 way it depends on repose/renamite.
 
-Status: P0 done — `backend-wgpu` and `web` moved to wgpu 30
-(egui 0.38), desktop + wasm32 checks green (fork commit `67e7a6b`).
-P1 done — `crates/gxapi` (`recko-gxapi`) implements the GX API as
-FIFO packing into `GraphicsProcessor` (state setters, lights, TEV,
-textures/TLUT, immediate-mode vertices, copy-tex, display lists;
-metrics/debug are stubs, sphere/cylinder generation deferred).
-Unit test drives a textured triangle shim → FIFO → processor →
-sink: one draw, three verts, texture uploaded (fork commit
-`5bd2a43`). Next: P2 parity harness against the Aurora oracle.
+Status: P0+P1 done and verified on a real Android phone. The game
+boots and renders the title demo through recko (commit history in
+`mlm-games/recko`): GX_AURORA packets (array bases, sized/indexed
+draws, copy state) are handled in the processor drain; J3D vertex
+arrays are little-endian (flag on the packet) and decoded as such;
+EFB copies never write back to RAM in shim mode (Aurora semantics,
+GPU cache only); fog is implemented (BP decode, draw state, shader,
+range adjustment); present is async (double-buffered capture, no
+blocking polls, game thread owns drains/snapshots). Known gaps:
+sky/character textures intermittently bind stale snapshots (texture
+lifecycle race vs game-thread loads), line/point expansion not
+implemented (Aurora expands in-shader; recko draws 1px), sphere
+generation deferred. Next: P2 parity harness against the Aurora
+oracle, screenshot-diffed per scene.
 
 ## Why
 
@@ -114,10 +119,13 @@ What matters in that list:
 - P0: done in the fork (see Status). Remaining trim: feature-gate or
   drop emulator-only crates (PPC JIT, DVD, DSP, debugger) from the
   default build so recko consumers pull only gx/host/mmio/backend.
-- P1: shim state setters + one textured quad, golden-frame compared
-  against Aurora rendering the same calls.
+- P1: done — shim + processor + Android verification (above).
 - P2: parity harness — same core build, both GX backends behind a
   switch, screenshot diff per scene (launcher, intro, field, pause).
+  Remaining known defects to burn down here: sky/character texture
+  bind races, line/point expansion, JIT vertex path device
+  verification (LE + stale-cache fixes are in; scalar fallback is
+  automatic on compile/resolve failure).
 - P3: full TP sweep; fix divergences (Aurora's `texture_convert.cpp`
   and bluewake's aurora patch set are the reference bug lists).
 - P4: wasm — Repose web runner + repame audio/input on web; the
