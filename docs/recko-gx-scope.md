@@ -28,11 +28,17 @@ Aurora's screen-space math applied to `pos_view` via the projection
 diagonal). Recko-gxapi gained external-device injection and an EFB
 texture accessor (`recko_gx_set_external_device`,
 `recko_gx_efb_texture`, `recko_gx_copy_efb_to_texture`) for a
-same-process Rust host to present GPU-side with no readback; the
-remaining zero-copy step is host linkage (recko-gxapi linked into
-the host binary sharing Repose's wgpu device, deferred core init
-until the device exists, viewport samples the EFB texture). Steady
-state is ~4 fps on the phone (scalar decode bound). Known defects:
+same-process Rust host to present GPU-side with no readback. Host
+linkage is done: recko-gxapi is linked into the Rust host
+(`libmain.so`, SONAME set; the bridge carries a DT_NEEDED on it),
+core init is gated on the shared device existing, and the viewport
+samples the EFB texture directly in `paint` (FIT letterbox per
+`AuroraSetViewportPolicy`). Offscreen framebuffers
+(`GXCreateFrameBuffer`/`GXRestoreFrameBuffer`) render to cached
+per-size targets; EFB copies are cached by exact
+dest+dims+format with explicit dst dims; `GXPeekZ` reads the
+latest 30 Hz async depth snapshot (0 when none), matching Aurora.
+Known defects:
 the sky dome renders black/white by segment (inputs verified sane:
 verts, colors, texgen, fog; culling and alpha-discard ruled out by
 experiment; suspect is the dome's bump-stage TEV chain), the horse
