@@ -467,7 +467,6 @@ if (NOT IOS)
                 CXX_aarch64_linux_android=${RECKO_NDK_BIN}/aarch64-linux-android27-clang++
                 AR_aarch64_linux_android=${RECKO_NDK_BIN}/llvm-ar
                 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${RECKO_NDK_BIN}/aarch64-linux-android27-clang
-                RUSTFLAGS=-C\ link-arg=-Wl,-z,max-page-size=16384\ -C\ link-arg=-Wl,-soname,libmain.so
                 ${CARGO_EXECUTABLE} build --release --target aarch64-linux-android --features real-core,recko-shared
             COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/host/target/aarch64-linux-android/release/libdusklight_host.so ${DUSK_HOST_MAIN_LIB}
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/host
