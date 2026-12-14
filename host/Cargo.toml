@@ -3,6 +3,14 @@ name = "dusklight-host"
 version = "0.1.0"
 edition = "2024"
 
+[profile.dev]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
 [lib]
 name = "dusklight_host"
 path = "src/lib.rs"
@@ -18,6 +26,7 @@ android_logger = "0.15"
 
 [features]
 real-core = []
+recko-shared = ["dep:recko-gxapi"]
 
 [dependencies]
 repame-shell = "0.3"
@@ -27,6 +36,7 @@ repose-platform = { version = "0.38", features = ["gamepad"] }
 repose-text = "0.38"
 repose-ui = "0.38"
 wgpu = "30"
+recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "bccc216695bb06faabc3d0c3e628f2841271ddeb", optional = true }
 anyhow = "1"
 log = "0.4"
 web-time = "1"

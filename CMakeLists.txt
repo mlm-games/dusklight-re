@@ -81,6 +81,7 @@ set(AURORA_ENABLE_CARD ON CACHE BOOL "Enable CARD API support" FORCE)
 set(AURORA_ENABLE_THP ON CACHE BOOL "Enable THP decoder" FORCE)
 set(AURORA_ENABLE_RMLUI ON CACHE BOOL "Enable RmlUi UI support" FORCE)
 option(DUSK_RECKO_GX "Use recko-gxapi for the GX API instead of aurora wrappers" OFF)
+option(DUSK_RECKO_HOST_LINKED "recko-gxapi is linked into the Rust host; the bridge .so depends on libmain.so" OFF)
 if(DUSK_RECKO_GX)
     set(AURORA_RECKO_GX ON CACHE BOOL "" FORCE)
     if(ANDROID)
@@ -104,10 +105,14 @@ if(DUSK_RECKO_GX)
         set(RECKO_CARGO_ENV "RUSTFLAGS=-C panic=abort")
         set(RECKO_TARGET_ARG "")
     endif()
+    file(GLOB_RECURSE RECKO_GX_SOURCES CONFIGURE_DEPENDS
+        ${RECKO_DIR}/crates/gxapi/src/*.rs
+        ${RECKO_DIR}/crates/recko/src/*.rs
+        ${RECKO_DIR}/crates/backend-wgpu/src/*.rs)
     add_custom_command(OUTPUT ${RECKO_LIB}
         COMMAND ${CMAKE_COMMAND} -E env ${RECKO_CARGO_ENV} ${CARGO_EXECUTABLE} build --release -p recko-gxapi ${RECKO_TARGET_ARG}
         WORKING_DIRECTORY ${RECKO_DIR}
-        DEPENDS ${RECKO_DIR}/crates/gxapi/src/lib.rs ${RECKO_DIR}/crates/gxapi/src/cabi.rs ${RECKO_DIR}/crates/gxapi/Cargo.toml ${RECKO_DIR}/crates/recko/src/flipper/gx/fifo.rs ${RECKO_DIR}/crates/backend-wgpu/src/lib.rs
+        DEPENDS ${RECKO_GX_SOURCES} ${RECKO_DIR}/crates/gxapi/Cargo.toml ${RECKO_DIR}/crates/recko/Cargo.toml ${RECKO_DIR}/crates/backend-wgpu/Cargo.toml ${RECKO_DIR}/Cargo.toml
         COMMENT "Building recko-gxapi")
     add_custom_target(recko_gxapi_build DEPENDS ${RECKO_LIB})
     add_library(recko_gxapi STATIC IMPORTED GLOBAL)
@@ -413,9 +418,14 @@ target_compile_definitions(dusk_internal PRIVATE ${GAME_COMPILE_DEFS})
 target_include_directories(dusk_internal PRIVATE ${miniz_SOURCE_DIR})
 target_link_libraries(dusk_internal PRIVATE aurora::main ${GAME_LIBS} ${JSYSTEM_LIBRARIES})
 if(DUSK_RECKO_GX)
-    target_link_libraries(dusk_internal PRIVATE recko_gxapi)
+    if(NOT DUSK_RECKO_HOST_LINKED)
+        target_link_libraries(dusk_internal PRIVATE recko_gxapi)
+    endif()
     target_link_options(dusk_internal PUBLIC -Wl,--allow-multiple-definition)
     target_compile_definitions(dusk_internal PRIVATE DUSK_RECKO_GX=1)
+    if(DUSK_RECKO_HOST_LINKED)
+        target_compile_definitions(dusk_internal PRIVATE DUSK_RECKO_HOST_LINKED=1)
+    endif()
 endif()
 target_precompile_headers(dusk_internal PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/include/dusk_pch.hpp>")
 
@@ -440,6 +450,37 @@ if (NOT IOS)
     target_compile_definitions(dusk_core_bridge PRIVATE ${GAME_COMPILE_DEFS} DUSK_ASSET_DIR="${CMAKE_BINARY_DIR}/")
     if(DUSK_RECKO_GX)
         target_compile_definitions(dusk_core_bridge PRIVATE DUSK_RECKO_GX=1)
+        if(DUSK_RECKO_HOST_LINKED)
+            target_compile_definitions(dusk_core_bridge PRIVATE DUSK_RECKO_HOST_LINKED=1)
+            if(NOT ANDROID)
+                target_link_options(dusk_core_bridge PRIVATE -Wl,--unresolved-symbols=ignore-all)
+            endif()
+        endif()
+    endif()
+    if(DUSK_RECKO_HOST_LINKED AND ANDROID)
+        set(DUSK_HOST_MAIN_LIB "${CMAKE_SOURCE_DIR}/host/platforms/android/app/src/main/jniLibs/arm64-v8a/libmain.so" CACHE FILEPATH "Host libmain.so with recko-gxapi that the bridge depends on")
+        file(GLOB_RECURSE DUSK_HOST_SOURCES CONFIGURE_DEPENDS
+            ${CMAKE_SOURCE_DIR}/host/src/*.rs)
+        add_custom_command(OUTPUT ${DUSK_HOST_MAIN_LIB}
+            COMMAND ${CMAKE_COMMAND} -E env
+                CC_aarch64_linux_android=${RECKO_NDK_BIN}/aarch64-linux-android27-clang
+                CXX_aarch64_linux_android=${RECKO_NDK_BIN}/aarch64-linux-android27-clang++
+                AR_aarch64_linux_android=${RECKO_NDK_BIN}/llvm-ar
+                CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${RECKO_NDK_BIN}/aarch64-linux-android27-clang
+                RUSTFLAGS=-C\ link-arg=-Wl,-z,max-page-size=16384\ -C\ link-arg=-Wl,-soname,libmain.so
+                ${CARGO_EXECUTABLE} build --release --target aarch64-linux-android --features real-core,recko-shared
+            COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/host/target/aarch64-linux-android/release/libdusklight_host.so ${DUSK_HOST_MAIN_LIB}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/host
+            DEPENDS ${DUSK_HOST_SOURCES} ${CMAKE_SOURCE_DIR}/host/Cargo.toml ${CMAKE_SOURCE_DIR}/host/Cargo.lock ${CMAKE_SOURCE_DIR}/host/.cargo/config.toml
+            COMMENT "Building dusklight host libmain.so")
+        add_custom_target(dusk_host_main_build DEPENDS ${DUSK_HOST_MAIN_LIB})
+        add_library(dusk_host_main SHARED IMPORTED GLOBAL)
+        set_target_properties(dusk_host_main PROPERTIES
+            IMPORTED_LOCATION "${DUSK_HOST_MAIN_LIB}"
+            IMPORTED_SONAME "libmain.so")
+        add_dependencies(dusk_host_main dusk_host_main_build)
+        target_link_libraries(dusk_core_bridge PRIVATE dusk_host_main)
+        target_link_options(dusk_core_bridge PRIVATE "-Wl,-rpath,\$ORIGIN")
     endif()
     target_include_directories(dusk_core_bridge PRIVATE ${miniz_SOURCE_DIR})
     target_link_libraries(dusk_core_bridge PRIVATE dusk_internal aurora::main ${GAME_LIBS} ${JSYSTEM_LINK_LIBRARIES})

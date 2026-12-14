@@ -53,6 +53,8 @@ struct Host {
     input: abi::HostInput,
     focused_prev: bool,
     prelaunch: bool,
+    core_initialized: bool,
+    pending_size: (u32, u32),
     ui_assets: Option<ui::Assets>,
     ui_state: ui::State,
     prev_keys: HashSet<PhysicalKey>,
@@ -76,6 +78,11 @@ struct Host {
 impl Host {
     fn new(width: u32, height: u32) -> Self {
         let mut core = default_core();
+        #[cfg(feature = "recko-shared")]
+        {
+            recko_gxapi::recko_gx_require_external_device();
+        }
+        #[cfg(not(feature = "recko-shared"))]
         core.init(width, height);
         let now = Instant::now();
         Self {
@@ -96,6 +103,8 @@ impl Host {
             ticks: 0,
             input: abi::HostInput::default(),
             focused_prev: true,
+            core_initialized: cfg!(not(feature = "recko-shared")),
+            pending_size: (width, height),
             prelaunch: std::env::var("DUSK_SCREEN")
                 .map(|value| value != "game")
                 .unwrap_or(true),
@@ -138,17 +147,29 @@ impl Host {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if !self.core_initialized {
+            self.pending_size = (width, height);
+            return;
+        }
         self.core.resize(width, height);
     }
 
     fn advance(&mut self, sched: &mut Scheduler) {
-        if self.core.finished() {
+        if self.core_initialized && self.core.finished() {
             self.core.shutdown();
             repame_shell::Quit::default().request();
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last).min(MAX_CATCHUP);
         self.last = now;
+        #[cfg(feature = "recko-shared")]
+        if !self.core_initialized
+            && !self.prelaunch
+            && recko_gxapi::recko_gx_has_external_device()
+        {
+            self.core.init(self.pending_size.0, self.pending_size.1);
+            self.core_initialized = true;
+        }
         self.stage_ratio = (
             sched.scale.max(1e-6) / sched.size.0.max(1) as f32,
             sched.scale.max(1e-6) / sched.size.1.max(1) as f32,
@@ -161,12 +182,17 @@ impl Host {
         input::apply_injected_pad(&mut self.input, &self.injected_pad);
         self.update_nav(sched);
         self.motion.poll();
-        if let Some(motion) = self.motion.source(repose_core::input::GamepadId(0)).sample() {
+        if self.core_initialized
+            && let Some(motion) = self.motion.source(repose_core::input::GamepadId(0)).sample()
+        {
             self.core.gyro(motion.angular_velocity);
             self.core.accel(motion.acceleration);
         }
 
-        if !sched.window_focused && !force_focus {
+        if !self.core_initialized {
+            // Shared-device mode: core starts on first in-game frame,
+            // after the viewport callback hands recko our device.
+        } else if !sched.window_focused && !force_focus {
             if self.focused_prev {
                 self.core
                     .tick(&abi::HostInput::default(), TICK.as_secs_f64());
@@ -184,9 +210,14 @@ impl Host {
         }
         self.focused_prev = sched.window_focused;
 
-        self.core.ensure_audio();
+        if self.core_initialized {
+            self.core.ensure_audio();
+        }
 
-        if let Ok(mut frame) = self.frame.lock() {
+        #[cfg(not(feature = "recko-shared"))]
+        if self.core_initialized
+            && let Ok(mut frame) = self.frame.lock()
+        {
             let (width, height) = self.core.frame(&mut frame.rgba);
             frame.width = width;
             frame.height = height;
@@ -469,7 +500,7 @@ impl Host {
                 }
             }
             ui::Action::Menu => {
-                if !self.prelaunch {
+                if !self.prelaunch && self.core_initialized {
                     self.core.toggle_menu();
                 }
                 ui::log_control("menu");

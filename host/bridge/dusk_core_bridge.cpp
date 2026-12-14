@@ -402,12 +402,17 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
     dusk::audio::SetHostAudio(true);
     g_width = width > 0 ? width : 640;
     g_height = height > 0 ? height : 360;
+#ifndef DUSK_RECKO_HOST_LINKED
     g_frame.assign(static_cast<size_t>(g_width) * g_height * 4, 0);
+#endif
     aurora_set_frame_callback([] {
+#ifdef DUSK_RECKO_HOST_LINKED
+        return;
+#endif
         uint32_t w = 0;
         uint32_t h = 0;
         static std::vector<uint8_t> pixels(4096 * 2160 * 4);
-#ifdef DUSK_RECKO_GX
+#if defined(DUSK_RECKO_GX)
         if (recko_gx_readback_rgba8(pixels.data(), static_cast<uint32_t>(pixels.size()), &w, &h) == 0) {
             return;
         }

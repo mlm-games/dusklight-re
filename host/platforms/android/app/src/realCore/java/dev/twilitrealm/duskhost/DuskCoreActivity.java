@@ -81,10 +81,8 @@ public final class DuskCoreActivity extends DuskHostActivity {
 
     @Override
     protected void onCreate(Bundle state) {
-        System.loadLibrary("dusk_core_bridge");
-        // The activity's own native hooks live in the host library; NativeActivity
-        // loads it, and loading it explicitly keeps the order deterministic.
         System.loadLibrary("main");
+        System.loadLibrary("dusk_core_bridge");
         SDL.setupJNI();
         SDL.initialize();
         SDL.setContext(this);

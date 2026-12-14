@@ -53,8 +53,13 @@ struct Present {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    efb_sampler: wgpu::Sampler,
     texture: Option<wgpu::Texture>,
     bind_group: Option<wgpu::BindGroup>,
+    efb_texture: Option<wgpu::Texture>,
+    efb_bind_group: Option<wgpu::BindGroup>,
+    efb_width: u32,
+    efb_height: u32,
     texture_format: wgpu::TextureFormat,
     staging: Vec<u8>,
     width: u32,
@@ -161,12 +166,27 @@ impl Present {
             }
             _ => wgpu::TextureFormat::Rgba8Unorm,
         };
+        let efb_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("dusk efb sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         Self {
             pipeline,
             layout,
             sampler,
+            efb_sampler,
             texture: None,
             bind_group: None,
+            efb_texture: None,
+            efb_bind_group: None,
+            efb_width: 0,
+            efb_height: 0,
             texture_format,
             staging: Vec::new(),
             width: 0,
@@ -174,19 +194,13 @@ impl Present {
         }
     }
 
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
-        if frame.width == 0
-            || frame.height == 0
-            || frame.rgba.len() != (frame.width as usize) * (frame.height as usize) * 4
-        {
-            return;
-        }
-        if self.texture.is_none() || self.width != frame.width || self.height != frame.height {
+    fn ensure_texture(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self.texture.is_none() || self.width != width || self.height != height {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("dusk frame texture"),
                 size: wgpu::Extent3d {
-                    width: frame.width,
-                    height: frame.height,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -214,9 +228,42 @@ impl Present {
             });
             self.texture = Some(texture);
             self.bind_group = Some(bind_group);
-            self.width = frame.width;
-            self.height = frame.height;
+            self.width = width;
+            self.height = height;
         }
+    }
+
+    fn present_efb(&mut self, device: &wgpu::Device, texture: wgpu::Texture, width: u32, height: u32) {
+        if self.efb_texture.as_ref() != Some(&texture) {
+            let view = texture.create_view(&Default::default());
+            self.efb_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("dusk efb bind group"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.efb_sampler),
+                    },
+                ],
+            }));
+            self.efb_texture = Some(texture);
+        }
+        self.efb_width = width;
+        self.efb_height = height;
+    }
+
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+        if frame.width == 0
+            || frame.height == 0
+            || frame.rgba.len() != (frame.width as usize) * (frame.height as usize) * 4
+        {
+            return;
+        }
+        self.ensure_texture(device, frame.width, frame.height);
         let row_bytes = frame.width * 4;
         let padded_row = row_bytes.div_ceil(256) * 256;
         let bytes_per_row = if padded_row == row_bytes {
@@ -267,6 +314,10 @@ impl WgpuCallback for GameViewport {
         screen: &ScreenDescriptor,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        #[cfg(feature = "recko-shared")]
+        {
+            recko_gxapi::recko_gx_set_external_device(device.clone(), queue.clone());
+        }
         if resources.get::<Present>().is_none() {
             resources.insert(Present::new(
                 device,
@@ -275,23 +326,61 @@ impl WgpuCallback for GameViewport {
             ));
         }
         let present = resources.get_mut::<Present>().unwrap();
+        #[cfg(feature = "recko-shared")]
+        if let Some((texture, w, h)) = recko_gxapi::recko_gx_efb_texture()
+            && w > 0
+            && h > 0
+        {
+            present.present_efb(device, texture, w, h);
+            return Vec::new();
+        }
+        present.efb_texture = None;
+        present.efb_bind_group = None;
+        present.efb_width = 0;
+        present.efb_height = 0;
         let frame = self.frame.lock().unwrap();
         present.upload(device, queue, &frame);
         Vec::new()
     }
 
+    #[allow(unused_variables)]
     fn paint(
         &self,
-        _info: PaintCallbackInfo,
+        info: PaintCallbackInfo,
         rpass: &mut CallbackRenderPass<'_, '_>,
         resources: &CallbackResources,
     ) {
         let Some(present) = resources.get::<Present>() else {
             return;
         };
-        let Some(bind_group) = &present.bind_group else {
+        let (bind_group, content_w, content_h) = if let Some(bind_group) = &present.efb_bind_group {
+            (bind_group, present.efb_width, present.efb_height)
+        } else if let Some(bind_group) = &present.bind_group {
+            (bind_group, present.width, present.height)
+        } else {
             return;
         };
+        #[cfg(feature = "recko-shared")]
+        if present.efb_bind_group.is_some()
+            && recko_gxapi::recko_gx_viewport_fit()
+            && content_w > 0
+            && content_h > 0
+        {
+            let viewport = info.viewport;
+            let scale = (viewport.w / content_w as f32).min(viewport.h / content_h as f32);
+            if scale > 0.0 && scale.is_finite() {
+                let w = content_w as f32 * scale;
+                let h = content_h as f32 * scale;
+                rpass.set_viewport(
+                    viewport.x + (viewport.w - w) * 0.5,
+                    viewport.y + (viewport.h - h) * 0.5,
+                    w,
+                    h,
+                    0.0,
+                    1.0,
+                );
+            }
+        }
         rpass.set_pipeline(&present.pipeline);
         rpass.set_bind_group(0, bind_group, &[]);
         rpass.draw(0..3, 0..1);
