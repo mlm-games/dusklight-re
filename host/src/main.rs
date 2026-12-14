@@ -5,5 +5,5 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(target_os = "android")]
 fn main() {
-    dusklight_host::android_main();
+    // NativeActivity enters through the library's android_main export.
 }
