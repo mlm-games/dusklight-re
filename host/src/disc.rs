@@ -73,7 +73,7 @@ pub fn remember(path: &PathBuf) {
 }
 
 #[cfg(target_os = "android")]
-fn files_dir() -> Option<PathBuf> {
+pub(crate) fn files_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -123,6 +123,6 @@ fn files_dir_jni() -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn files_dir() -> Option<PathBuf> {
+pub(crate) fn files_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|path| path.to_path_buf())
 }

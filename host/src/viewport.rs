@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use repose_core::PaintCallbackInfo;
@@ -41,11 +42,12 @@ pub struct Frame {
 
 pub struct GameViewport {
     frame: Arc<Mutex<Frame>>,
+    screen_size: Arc<AtomicU64>,
 }
 
 impl GameViewport {
-    pub fn new(frame: Arc<Mutex<Frame>>) -> Self {
-        Self { frame }
+    pub fn new(frame: Arc<Mutex<Frame>>, screen_size: Arc<AtomicU64>) -> Self {
+        Self { frame, screen_size }
     }
 }
 
@@ -314,6 +316,10 @@ impl WgpuCallback for GameViewport {
         screen: &ScreenDescriptor,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        self.screen_size.store(
+            ((screen.size_in_pixels[0] as u64) << 32) | screen.size_in_pixels[1] as u64,
+            Ordering::Relaxed,
+        );
         #[cfg(feature = "recko-shared")]
         {
             recko_gxapi::recko_gx_set_external_device(device.clone(), queue.clone());

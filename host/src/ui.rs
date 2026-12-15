@@ -57,6 +57,7 @@ pub fn install_fonts() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     SelectDiscOrPlay,
+    SelectDisc,
     Settings,
     Mods,
     Quit,
@@ -74,6 +75,8 @@ pub struct State {
     pub activation: Rc<Cell<Option<Action>>>,
     pub focused: Rc<Cell<bool>>,
     pub panel: Rc<RefCell<String>>,
+    pub render_scale: Rc<Cell<u8>>,
+    pub aspect: Rc<Cell<u8>>,
     button_bounds: Rc<Cell<[Option<Rect>; LAUNCHER_ACTIONS.len()]>>,
 }
 
@@ -521,14 +524,43 @@ pub fn view(
             "mods" => "MODS",
             other => other,
         };
-        children.push(Box(Modifier::new()
-            .absolute()
-            .inset(Some(96.dp()), Some(72.dp()), Some(96.dp()), Some(72.dp()))
-            .background(POPUP_BG)
-            .clip_rounded(14.dp())
-            .padding(24.dp()))
-        .child(Column(Modifier::new().gap(16.dp())).child(vec![
-            glow_text(title.to_string(), 32.0, ACCENT, TextAlign::Left),
+        let mut panel_rows = vec![glow_text(title.to_string(), 32.0, ACCENT, TextAlign::Left)];
+        if panel == "settings" {
+            let scale_cell = state.render_scale.clone();
+            let scale_label = match state.render_scale.get() {
+                1 => "1x",
+                2 => "2x",
+                3 => "3x",
+                _ => "Auto",
+            };
+            panel_rows.push(settings_row(
+                format!("Render scale: {scale_label}"),
+                move || scale_cell.set((scale_cell.get() + 1) % 4),
+            ));
+            let aspect_cell = state.aspect.clone();
+            let aspect_label = match state.aspect.get() {
+                crate::settings::ASPECT_FIT => "Fit",
+                crate::settings::ASPECT_FILL => "Fill",
+                _ => "Game",
+            };
+            panel_rows.push(settings_row(
+                format!("Aspect: {aspect_label}"),
+                move || aspect_cell.set((aspect_cell.get() + 1) % 3),
+            ));
+            let disc_activation = state.activation.clone();
+            let disc_name = env_or("DUSK_DISC_DETAIL", "None");
+            panel_rows.push(settings_row(format!("Disc: {disc_name}"), move || {
+                disc_activation.set(Some(Action::SelectDisc));
+            }));
+        } else if panel == "mods" {
+            panel_rows.push(glow_text(
+                "No mods loaded.".to_string(),
+                20.0,
+                MUTED,
+                TextAlign::Left,
+            ));
+        }
+        panel_rows.push(
             Box(Modifier::new()
                 .width(200.dp())
                 .height(54.dp())
@@ -552,7 +584,16 @@ pub fn view(
                     .color(WHITE)
                     .single_line(),
             ),
-        ])));
+        );
+        children.push(
+            Box(Modifier::new()
+                .absolute()
+                .inset(Some(96.dp()), Some(72.dp()), Some(96.dp()), Some(72.dp()))
+                .background(POPUP_BG)
+                .clip_rounded(14.dp())
+                .padding(24.dp()))
+            .child(Column(Modifier::new().gap(16.dp())).child(panel_rows)),
+        );
     }
     if fade < 1.0 {
         children.push(
@@ -566,6 +607,32 @@ pub fn view(
         );
     }
     ZStack(Modifier::new().fill_max_size()).child(children)
+}
+
+fn settings_row(label: String, on_click: impl Fn() + 'static) -> View {
+    Box(Modifier::new()
+        .width(360.dp())
+        .height(54.dp())
+        .padding_values(PaddingValues {
+            left: 16.dp(),
+            right: 16.dp(),
+            top: 8.dp(),
+            bottom: 8.dp(),
+        })
+        .background(MENU_HOVER)
+        .clip_rounded(8.dp())
+        .content_alignment(Alignment::CenterStart)
+        .on_click(move || {
+            on_click();
+            repose_core::request_frame();
+        }))
+    .child(
+        Text(label)
+            .font_family("Fira Sans Condensed")
+            .size(24.sp())
+            .color(WHITE)
+            .single_line(),
+    )
 }
 
 fn controller_warning() -> View {

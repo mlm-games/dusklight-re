@@ -22,6 +22,7 @@ mod core;
 mod disc;
 mod input;
 mod nav;
+mod settings;
 mod touch_menu;
 mod ui;
 mod viewport;
@@ -80,6 +81,10 @@ struct Host {
     stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
     disc_pick_rx: Option<std::sync::mpsc::Receiver<Result<disc::DiscMsg, String>>>,
+    screen_size: Arc<std::sync::atomic::AtomicU64>,
+    applied_scale: u32,
+    last_aspect_sent: i32,
+    saved_settings: settings::HostSettings,
 }
 
 impl Host {
@@ -103,8 +108,9 @@ impl Host {
                 set_env("DUSK_DISC_DETAIL", &name.to_string_lossy());
             }
         }
+        let loaded_settings = settings::load();
         let now = Instant::now();
-        Self {
+        let mut host = Self {
             core: Box::new(core),
             frame: Arc::new(Mutex::new(Frame::default())),
             paused: Rc::new(Cell::new(false)),
@@ -154,7 +160,14 @@ impl Host {
             stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
             disc_pick_rx: None,
-        }
+            screen_size: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            applied_scale: 0,
+            last_aspect_sent: -99,
+            saved_settings: loaded_settings,
+        };
+        host.ui_state.render_scale.set(loaded_settings.scale_mode);
+        host.ui_state.aspect.set(loaded_settings.aspect);
+        host
     }
 
     /// The window size the core was last told to render at.
@@ -197,6 +210,7 @@ impl Host {
         self.read_touch_fifo(sched);
         self.drain_staged_touches();
         self.poll_disc_pick();
+        self.apply_settings();
         self.ui_state.focused.set(sched.window_focused);
         let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
@@ -536,6 +550,41 @@ impl Host {
         }
     }
 
+    fn apply_settings(&mut self) {
+        let current = settings::HostSettings {
+            scale_mode: self.ui_state.render_scale.get(),
+            aspect: self.ui_state.aspect.get(),
+        };
+        if current.scale_mode != self.saved_settings.scale_mode
+            || current.aspect != self.saved_settings.aspect
+        {
+            settings::save(&current);
+            self.saved_settings = current;
+        }
+        #[cfg(feature = "recko-shared")]
+        {
+            let screen_h = (self.screen_size.load(std::sync::atomic::Ordering::Relaxed) & 0xffff_ffff) as u32;
+            let desired = settings::desired_scale(current.scale_mode, screen_h);
+            if desired != self.applied_scale {
+                recko_gxapi::recko_gx_set_efb_scale(desired);
+                self.applied_scale = desired;
+            }
+            let mapped = match current.aspect {
+                settings::ASPECT_FIT => 1,
+                settings::ASPECT_FILL => 0,
+                _ => -1,
+            };
+            if mapped != self.last_aspect_sent {
+                recko_gxapi::recko_gx_set_viewport_fit_override(match current.aspect {
+                    settings::ASPECT_FIT => Some(true),
+                    settings::ASPECT_FILL => Some(false),
+                    _ => None,
+                });
+                self.last_aspect_sent = mapped;
+            }
+        }
+    }
+
     fn act(&mut self, action: ui::Action) {
         match action {
             ui::Action::SelectDiscOrPlay => {
@@ -546,6 +595,10 @@ impl Host {
                     "good" => self.prelaunch = false,
                     _ => {}
                 }
+            }
+            ui::Action::SelectDisc => {
+                ui::log_control("select disc");
+                self.start_disc_pick();
             }
             ui::Action::Settings => {
                 ui::log_control("confirm 1");
@@ -617,7 +670,7 @@ impl Host {
         } else {
             Callback::embedded_view(
                 Modifier::new().fill_max_size(),
-                GameViewport::new(self.frame.clone()),
+                GameViewport::new(self.frame.clone(), self.screen_size.clone()),
             )
         };
         let tracker = self.touch_menu.clone();
