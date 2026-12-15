@@ -1443,6 +1443,7 @@ dependencies = [
  "repose-text",
  "repose-ui",
  "rlobkit-dialogs",
+ "serde_json",
  "web-time",
  "wgpu",
  "winit",

@@ -1133,6 +1133,84 @@ void TouchControls::sync_control_displays() noexcept {
     }
 }
 
+void TouchControls::fill_snapshot(TouchSnapshot& out) const {
+    out = {};
+    const bool enabled = getSettings().game.enableTouchControls.getValue();
+    out.visible = visible() && enabled && !mWasSuppressed;
+    out.stick_radius = kStickRadiusDp;
+    out.knob_radius = kStickKnobRadiusDp;
+    out.stick_cstick = stick_output_mode() == StickOutput::CStick;
+    const float dpScale = touch_dp_scale(mDocument != nullptr ? mDocument->GetContext() : nullptr);
+    if (mMoveTouch.active && dpScale > 0.f) {
+        const auto delta =
+            clamped_stick_delta(mMoveTouch.start, mMoveTouch.current, kStickRadiusDp * dpScale);
+        out.stick_active = true;
+        out.stick_cx = mMoveTouch.start.x / dpScale;
+        out.stick_cy = mMoveTouch.start.y / dpScale;
+        out.knob_cx = (mMoveTouch.start.x + delta.x) / dpScale;
+        out.knob_cy = (mMoveTouch.start.y + delta.y) / dpScale;
+    }
+    for (size_t i = 0; i < mControlElements.size() && i < 16; ++i) {
+        const auto& elements = mControlElements[i];
+        out.ctrl_visible[i] =
+            elements.root != nullptr && !elements.root->IsPseudoClassSet("hidden");
+        out.ctrl_pressed[i] = mControlVisualPressed[i];
+        if (elements.layout.visualRect) {
+            const auto& rect = *elements.layout.visualRect;
+            out.ctrl_rect[i] = {rect.l, rect.t, rect.w, rect.h};
+        }
+    }
+    out.l_active = mLPressed || mLLatched || mManualLLatched ||
+                   (!control_override_active(Control::L) && player_attention_locked());
+    out.action_bar_visible =
+        mActionBar != nullptr && !mActionBar->IsPseudoClassSet("hidden");
+    if (mActionBarLayout.visualRect) {
+        const auto& rect = *mActionBarLayout.visualRect;
+        out.action_bar_rect = {rect.l, rect.t, rect.w, rect.h};
+    }
+    if (!out.visible) {
+        return;
+    }
+    const auto bState = b_button_state();
+    const auto xState = xy_button_state(Control::X);
+    const auto yState = xy_button_state(Control::Y);
+    const auto zState = z_button_state();
+    out.show_icon[0] = bState.showIcon;
+    out.show_icon[1] = xState.showIcon;
+    out.show_icon[2] = yState.showIcon;
+    out.show_icon[3] = zState.showIcon;
+    const auto oil_for = [](Control control, bool show) {
+        if (!show) {
+            return -1.0f;
+        }
+        const auto fill = item_oil_fill_for_button(control);
+        return fill ? static_cast<float>(*fill) : -1.0f;
+    };
+    out.oil[0] = oil_for(Control::B, bState.showIcon);
+    out.oil[1] = oil_for(Control::X, xState.showIcon);
+    out.oil[2] = oil_for(Control::Y, yState.showIcon);
+    if (xState.showIcon) {
+        std::snprintf(out.count[0], sizeof(out.count[0]), "%s",
+                      item_count_label_for_button(Control::X).c_str());
+    }
+    if (yState.showIcon) {
+        std::snprintf(out.count[1], sizeof(out.count[1]), "%s",
+                      item_count_label_for_button(Control::Y).c_str());
+    }
+    const auto hash_source = [](const std::string& source) {
+        uint64_t hash = 1469598103934665603ull;
+        for (const unsigned char ch : source) {
+            hash ^= ch;
+            hash *= 1099511628211ull;
+        }
+        return hash;
+    };
+    out.icon_rev[0] = hash_source(bState.iconSource);
+    out.icon_rev[1] = hash_source(xState.iconSource);
+    out.icon_rev[2] = hash_source(yState.iconSource);
+    out.icon_rev[3] = zState.iconRevision;
+}
+
 void TouchControls::update() {
     sync_visibility();
     sync_control_long_presses();
@@ -1142,6 +1220,9 @@ void TouchControls::update() {
     sync_action_bar_state();
     sync_control_displays();
     sync_touch_state();
+    TouchSnapshot snapshot;
+    fill_snapshot(snapshot);
+    publish_touch_snapshot(snapshot);
 }
 
 bool TouchControls::release_control_touch(SDL_FingerID id, bool cancelled) noexcept {

@@ -33,13 +33,66 @@ fn pick_disc(tx: &Sender<Result<DiscMsg, String>>) -> Result<DiscMsg, String> {
         .unwrap_or("disc.iso")
         .to_string();
     let _ = tx.send(Ok(DiscMsg::Picked(name.clone())));
+    Ok(DiscMsg::Ready(resolve_picked_file(&file, &name)?))
+}
+
+fn resolve_picked_file(
+    file: &rlobkit_dialogs::PlatformFile,
+    name: &str,
+) -> Result<PathBuf, String> {
     if let Some(path) = file.path() {
-        return Ok(DiscMsg::Ready(path.to_path_buf()));
+        return Ok(path.to_path_buf());
     }
     let dir = files_dir().ok_or_else(|| "no files directory".to_string())?;
     let dest = dir.join(name);
-    rlobkit_dialogs::RlobKit::read_file_to_path(&file, &dest).map_err(|error| error.to_string())?;
-    Ok(DiscMsg::Ready(dest))
+    rlobkit_dialogs::RlobKit::read_file_to_path(file, &dest).map_err(|error| error.to_string())?;
+    Ok(dest)
+}
+
+pub fn spawn_any_pick(tx: Sender<Option<PathBuf>>, extensions: Vec<String>) {
+    std::thread::spawn(move || {
+        let _ = tx.send(pick_any_file(extensions));
+    });
+}
+
+fn pick_any_file(extensions: Vec<String>) -> Option<PathBuf> {
+    let file = futures_lite::future::block_on(rlobkit_dialogs::RlobKit::open_single_file(
+        rlobkit_dialogs::RlobKitType::Custom {
+            extensions,
+            mime_types: vec!["*/*".to_string()],
+        },
+    ))
+    .ok()??;
+    let name = file
+        .name()
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("picked.bin")
+        .to_string();
+    resolve_picked_file(&file, &name).ok()
+}
+
+pub fn spawn_save_target(
+    tx: Sender<bool>,
+    suggested_name: String,
+    source_path: PathBuf,
+) {
+    std::thread::spawn(move || {
+        let result = futures_lite::future::block_on(rlobkit_dialogs::RlobKit::open_file_saver(
+            rlobkit_dialogs::SaveFileOptions {
+                suggested_name: Some(suggested_name),
+                ..Default::default()
+            },
+        ));
+        let ok = match result {
+            Ok(Some(target)) => {
+                rlobkit_dialogs::RlobKit::write_file_from_path(&target, &source_path).is_ok()
+            }
+            _ => false,
+        };
+        let _ = tx.send(ok);
+    });
 }
 
 pub fn remembered() -> Option<PathBuf> {

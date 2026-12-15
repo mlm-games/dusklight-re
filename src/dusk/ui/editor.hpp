@@ -2,6 +2,10 @@
 
 #include "window.hpp"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 struct MapEntry;
 
 namespace dusk::ui {
@@ -10,6 +14,9 @@ class Pane;
 
 Rml::String stage_option_label(const MapEntry& map, bool showInternalNames = false);
 Rml::String stage_label_for_file(const Rml::String& stageFile, bool showInternalNames = false);
+std::string editor_item_name(int id);
+std::vector<std::pair<int, std::string>> editor_equip_items();
+std::vector<std::pair<int, std::string>> editor_all_items();
 void populate_stage_picker(Pane& pane, std::function<Rml::String()> getStageFile,
                            std::function<void(const char*)> setStageFile,
                            bool showInternalNames = false);

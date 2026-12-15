@@ -20,7 +20,9 @@ mod assets;
 mod audio;
 mod core;
 mod disc;
+mod gameui;
 mod input;
+mod touch;
 mod nav;
 mod settings;
 mod touch_menu;
@@ -36,14 +38,32 @@ fn set_env(key: &str, value: &str) {
     unsafe { std::env::set_var(key, value) };
 }
 
-#[derive(Clone, Copy)]
-enum OverlayKind {
-    Stick,
-    Button(u32),
-}
-
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const MAX_CATCHUP: Duration = Duration::from_millis(250);
+
+enum FilePickKind {
+    ModInstall,
+    SaveImport(String),
+}
+
+fn sdl_button(button: GamepadButton) -> i32 {
+    match button {
+        GamepadButton::South => 0,
+        GamepadButton::East => 1,
+        GamepadButton::West => 2,
+        GamepadButton::North => 3,
+        GamepadButton::Select => 4,
+        GamepadButton::Start => 6,
+        GamepadButton::LeftStick => 7,
+        GamepadButton::RightStick => 8,
+        GamepadButton::LeftShoulder => 9,
+        GamepadButton::RightShoulder => 10,
+        GamepadButton::DPadUp => 11,
+        GamepadButton::DPadDown => 12,
+        GamepadButton::DPadLeft => 13,
+        GamepadButton::DPadRight => 14,
+    }
+}
 
 
 
@@ -87,7 +107,11 @@ struct Host {
     stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
     disc_pick_rx: Option<std::sync::mpsc::Receiver<Result<disc::DiscMsg, String>>>,
-    overlay_contacts: std::collections::HashMap<u64, OverlayKind>,
+    file_pick_rx: Option<(std::sync::mpsc::Receiver<Option<std::path::PathBuf>>, FilePickKind)>,
+    save_export_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    panel_data: gameui::PanelData,
+    prelaunch_modal_key: String,
+    editor: Option<touch::EditorState>,
     screen_size: Arc<std::sync::atomic::AtomicU64>,
     applied_scale: u32,
     last_aspect_sent: i32,
@@ -167,7 +191,11 @@ impl Host {
             stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
             disc_pick_rx: None,
-            overlay_contacts: std::collections::HashMap::new(),
+            file_pick_rx: None,
+            save_export_rx: None,
+            panel_data: gameui::PanelData::default(),
+            prelaunch_modal_key: String::new(),
+            editor: None,
             screen_size: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             applied_scale: 0,
             last_aspect_sent: -99,
@@ -175,6 +203,12 @@ impl Host {
         };
         host.ui_state.render_scale.set(loaded_settings.scale_mode);
         host.ui_state.aspect.set(loaded_settings.aspect);
+        if std::env::var("DUSK_DISC_STATUS").ok().as_deref() == Some("good") {
+            host.ui_state.disc_status.set(1);
+            host.ui_state.disc_detail.replace(
+                std::env::var("DUSK_DISC_DETAIL").unwrap_or_default(),
+            );
+        }
         host
     }
 
@@ -222,17 +256,44 @@ impl Host {
             sched.scale,
         );
         self.poll_disc_pick();
+        self.poll_file_picks();
+        self.process_panel_action();
+        self.poll_panels(sched);
+        self.poll_prelaunch_info();
+        {
+            let open = self.panel_data.panel.is_some() || self.panel_data.modal.is_some();
+            let mut panel = self.ui_state.panel.borrow_mut();
+            let wanted = if open { "panel" } else { "" };
+            if panel.as_str() != wanted {
+                *panel = wanted.to_string();
+            }
+        }
         self.apply_settings();
+        if self.core_initialized && self.editor.is_none()
+            && let Some(snap) = self.core.touch_snapshot()
+        {
+            self.ui_state.touch_snap.set(snap);
+            for which in 0..4u32 {
+                if snap.show_icon[which as usize] {
+                    let rev = snap.icon_rev[which as usize];
+                    let cached = self
+                        .ui_state
+                        .icons
+                        .borrow()
+                        .get(&which)
+                        .map(|(r, _, _, _)| *r);
+                    if cached != Some(rev)
+                        && let Some((r, w, h, rgba)) = self.core.touch_icon(which)
+                    {
+                        self.ui_state.icons.borrow_mut().insert(which, (r, w, h, rgba));
+                    }
+                }
+            }
+        }
         self.ui_state.focused.set(sched.window_focused);
         let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
         input::apply_injected_pad(&mut self.input, &self.injected_pad);
-        self.input.buttons |= self.ui_state.touch_buttons.get() as u32;
-        if self.ui_state.stick_active.get() {
-            let stick = self.ui_state.stick.get();
-            self.input.stick_x = (stick[0].clamp(-1.0, 1.0) * 127.0) as i8;
-            self.input.stick_y = (stick[1].clamp(-1.0, 1.0) * 127.0) as i8;
-        }
         self.update_nav(sched);
         self.motion.poll();
         if self.core_initialized
@@ -319,83 +380,176 @@ impl Host {
     /// lifted ids, which no longer have a staged position, so the last known
     /// normalized position is kept for the release.
     fn drain_staged_touches(&mut self, dp_w: f32, dp_h: f32, scale: f32) {
-        if self.prelaunch {
-            return;
-        }
         let (contacts, released) = {
             let mut staging = self.staging.borrow_mut();
             let contacts = staging.touch_contacts();
             let released = staging.take_touch_released();
             (contacts, released)
         };
-        let layout = ui::overlay_layout(dp_w, dp_h);
-        let classify = |x: f32, y: f32| -> Option<OverlayKind> {
-            let dx = x - layout.stick_center.x;
-            let dy = y - layout.stick_center.y;
-            if dx * dx + dy * dy <= (layout.stick_radius + 16.0).powi(2) {
-                return Some(OverlayKind::Stick);
-            }
-            for (bit, center, r) in layout.buttons {
-                let dx = x - center.x;
-                let dy = y - center.y;
-                if dx * dx + dy * dy <= (r + 8.0).powi(2) {
-                    return Some(OverlayKind::Button(bit));
-                }
-            }
-            None
-        };
+        if self.editor.is_some() {
+            let simplified: Vec<(u64, bool, f32, f32)> = contacts
+                .iter()
+                .map(|c| (c.id, c.just_pressed, c.pos.x, c.pos.y))
+                .collect();
+            self.drain_editor_touches(&simplified, &released, dp_w, dp_h, scale);
+            return;
+        }
+        if self.prelaunch {
+            return;
+        }
+        if self.panel_data.panel.is_some()
+            || self.panel_data.menu_open
+            || self.panel_data.modal.is_some()
+        {
+            return;
+        }
         for contact in &contacts {
             let x = contact.pos.x * self.stage_ratio.0;
             let y = contact.pos.y * self.stage_ratio.1;
-            let dp_x = contact.pos.x / scale;
-            let dp_y = contact.pos.y / scale;
+            let phase = if contact.just_pressed { 0 } else { 1 };
             self.touch_positions.insert(contact.id, (x, y));
-            if contact.just_pressed {
-                match classify(dp_x, dp_y) {
-                    Some(kind) => {
-                        self.overlay_contacts.insert(contact.id, kind);
+            self.core.touch(contact.id, phase, x, y);
+        }
+        for id in released {
+            if let Some((x, y)) = self.touch_positions.remove(&id) {
+                self.core.touch(id, 2, x, y);
+            }
+        }
+    }
+
+    fn drain_editor_touches(
+        &mut self,
+        contacts: &[(u64, bool, f32, f32)],
+        released: &[u64],
+        dp_w: f32,
+        dp_h: f32,
+        scale: f32,
+    ) {
+        fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            dx * dx + dy * dy
+        }
+        for &(contact_id, just_pressed, pos_x, pos_y) in contacts {
+            let pointer = [pos_x / scale, pos_y / scale];
+            if just_pressed {
+                let mut started = false;
+                if let Some(editor) = self.editor.as_ref()
+                    && let Some(selected) = editor.selected
+                {
+                    let visual = touch::resolve_layout(
+                        &touch::ControlProps::from(&editor.entries[selected]),
+                        dp_w,
+                        dp_h,
+                    );
+                    for (handle, center) in touch::handle_centers(visual) {
+                        if dist2(pointer, center) <= 16.0 * 16.0 {
+                            let props = touch::ControlProps::from(&editor.entries[selected]);
+                            self.editor.as_mut().unwrap().drag = Some(touch::EditorDrag {
+                                index: selected,
+                                touch_id: contact_id,
+                                start_pointer: pointer,
+                                start_visual: visual,
+                                start_props: props,
+                                handle,
+                                dragging: false,
+                            });
+                            started = true;
+                            break;
+                        }
                     }
-                    None => self.core.touch(contact.id, 0, x, y),
+                }
+                if !started {
+                    let mut hit: Option<usize> = None;
+                    if let Some(editor) = self.editor.as_ref() {
+                        for index in (0..editor.entries.len()).rev() {
+                            let visual = touch::resolve_layout(
+                                &touch::ControlProps::from(&editor.entries[index]),
+                                dp_w,
+                                dp_h,
+                            );
+                            if pointer[0] >= visual.l - 4.0
+                                && pointer[0] <= visual.l + visual.w + 4.0
+                                && pointer[1] >= visual.t - 4.0
+                                && pointer[1] <= visual.t + visual.h + 4.0
+                            {
+                                hit = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(index) = hit {
+                        let editor = self.editor.as_mut().unwrap();
+                        editor.selected = Some(index);
+                        let props = touch::ControlProps::from(&editor.entries[index]);
+                        let visual = touch::resolve_layout(&props, dp_w, dp_h);
+                        editor.drag = Some(touch::EditorDrag {
+                            index,
+                            touch_id: contact_id,
+                            start_pointer: pointer,
+                            start_visual: visual,
+                            start_props: props,
+                            handle: touch::EditHandle::Move,
+                            dragging: false,
+                        });
+                    } else if let Some(editor) = self.editor.as_mut() {
+                        editor.selected = None;
+                    }
                 }
             }
-            match self.overlay_contacts.get(&contact.id) {
-                Some(OverlayKind::Stick) => {
-                    let dx = (dp_x - layout.stick_center.x) / layout.stick_radius;
-                    let dy = (dp_y - layout.stick_center.y) / layout.stick_radius;
-                    let len = dx.hypot(dy);
-                    let (vx, vy) = if len > 1.0 { (dx / len, dy / len) } else { (dx, dy) };
-                    let dead = 0.12;
-                    self.ui_state.stick.set(if len < dead { [0.0, 0.0] } else { [vx, vy] });
-                    self.ui_state.stick_active.set(len >= dead);
+            let drag = self.editor.as_ref().and_then(|editor| {
+                editor.drag.as_ref().filter(|drag| drag.touch_id == contact_id).map(|drag| {
+                    (
+                        drag.index,
+                        drag.handle,
+                        drag.start_visual,
+                        drag.start_pointer,
+                        drag.start_props,
+                        drag.dragging,
+                    )
+                })
+            });
+            if let Some((index, handle, start_visual, start_pointer, start_props, was_dragging)) = drag {
+                let dragging = was_dragging || dist2(pointer, start_pointer) > 36.0;
+                if let Some(editor) = self.editor.as_mut()
+                    && let Some(active) = editor.drag.as_mut()
+                {
+                    active.dragging = dragging;
                 }
-                Some(OverlayKind::Button(_)) => {}
-                None => {
-                    if !contact.just_pressed {
-                        self.core.touch(contact.id, 1, x, y);
-                    }
+                if dragging {
+                    let id = self.editor.as_ref().unwrap().entries[index].id_str().to_string();
+                    let (rect, resize_props) = touch::rect_for_edit(
+                        handle,
+                        start_visual,
+                        &start_props,
+                        pointer,
+                        start_pointer,
+                        &id,
+                        dp_w,
+                        dp_h,
+                    );
+                    let rect = touch::clamp_visual_rect(&id, rect, dp_w, dp_h);
+                    let props = touch::edited_props(handle, rect, resize_props);
+                    let props = touch::encode_props(props, rect, dp_w, dp_h);
+                    let mut entry = self.editor.as_ref().unwrap().entries[index];
+                    entry.x = props.x;
+                    entry.y = props.y;
+                    entry.w = props.w;
+                    entry.h = props.h;
+                    entry.scale = props.scale;
+                    entry.anchor = props.anchor;
+                    self.core.touch_layout_set(index as u32, &entry);
+                    self.editor.as_mut().unwrap().entries[index] = entry;
                 }
             }
         }
         for id in released {
-            if let Some(kind) = self.overlay_contacts.remove(&id) {
-                if matches!(kind, OverlayKind::Stick)
-                    && !self.overlay_contacts.values().any(|k| matches!(k, OverlayKind::Stick))
-                {
-                    self.ui_state.stick.set([0.0, 0.0]);
-                    self.ui_state.stick_active.set(false);
-                }
-            } else if let Some((x, y)) = self.touch_positions.remove(&id) {
-                self.core.touch(id, 2, x, y);
+            if let Some(editor) = self.editor.as_mut()
+                && editor.drag.as_ref().is_some_and(|drag| drag.touch_id == *id)
+            {
+                editor.drag = None;
             }
         }
-        let bits = self
-            .overlay_contacts
-            .values()
-            .fold(0u32, |acc, kind| match kind {
-                OverlayKind::Button(bit) => acc | bit,
-                OverlayKind::Stick => acc,
-            });
-        self.ui_state.touch_buttons.set(bits as u16);
     }
 
     fn read_touch_fifo(&mut self, sched: &mut Scheduler) {
@@ -602,6 +756,8 @@ impl Host {
             Ok(Ok(disc::DiscMsg::Picked(name))) => {
                 set_env("DUSK_DISC_STATUS", "verifying");
                 set_env("DUSK_DISC_DETAIL", &name);
+                self.ui_state.disc_status.set(2);
+                self.ui_state.disc_detail.replace(name);
             }
             Ok(Ok(disc::DiscMsg::Ready(path))) => {
                 self.disc_pick_rx = None;
@@ -611,11 +767,19 @@ impl Host {
                 set_env("DUSK_DISC_STATUS", "good");
                 if let Some(name) = path.file_name() {
                     set_env("DUSK_DISC_DETAIL", &name.to_string_lossy());
+                    self.ui_state.disc_detail.replace(name.to_string_lossy().into_owned());
                 }
+                self.ui_state.disc_status.set(1);
+                self.core.prelaunch_set_disc(&path.to_string_lossy());
             }
             Ok(Err(error)) => {
                 self.disc_pick_rx = None;
                 ui::log_control(&format!("disc pick ended: {error}"));
+                if self.ui_state.disc_status.get() == 2 {
+                    self.ui_state
+                        .disc_status
+                        .set(if disc::remembered().is_some() { 1 } else { 0 });
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -659,44 +823,1202 @@ impl Host {
         }
     }
 
+    fn poll_file_picks(&mut self) {
+        if let Some(rx) = self.save_export_rx.as_ref()
+            && let Ok(done) = rx.try_recv()
+        {
+            ui::log_control(&format!("save export saver finished: {done}"));
+            self.save_export_rx = None;
+        }
+        let Some((rx, kind)) = self.file_pick_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                match kind {
+                    FilePickKind::ModInstall => {
+                        ui::log_control(&format!("mod install {}", path.display()));
+                        self.core.mod_install(&path.to_string_lossy());
+                    }
+                    FilePickKind::SaveImport(name) => {
+                        let name = name.clone();
+                        ui::log_control(&format!("save import {name} from {}", path.display()));
+                        self.core.save_import(&name, &path.to_string_lossy(), 0);
+                    }
+                }
+                self.file_pick_rx = None;
+            }
+            Ok(None) => {
+                self.file_pick_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.file_pick_rx = None;
+            }
+        }
+    }
+
+    fn start_file_pick(&mut self, kind: FilePickKind) {
+        if self.file_pick_rx.is_some() {
+            return;
+        }
+        let extensions = match &kind {
+            FilePickKind::ModInstall => vec!["zip".to_string(), "duskmod".to_string()],
+            FilePickKind::SaveImport(_) => {
+                vec!["zip".to_string(), "gci".to_string(), "bin".to_string()]
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.file_pick_rx = Some((rx, kind));
+        disc::spawn_any_pick(tx, extensions);
+    }
+
+    fn begin_touch_editor(&mut self) {
+        self.core.touch_layout_begin();
+        self.editor = Some(touch::EditorState {
+            entries: self.core.touch_layout_all(),
+            selected: None,
+            drag: None,
+            confirm_reset: false,
+        });
+    }
+
+    fn setting_bool(&self, key: &str) -> bool {
+        self.panel_data
+            .settings
+            .as_ref()
+            .and_then(|root| root.get(key))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn setting_i64(&self, key: &str) -> i64 {
+        self.panel_data
+            .settings
+            .as_ref()
+            .and_then(|root| root.get(key))
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0)
+    }
+
+    fn confirm_modal(&mut self, title: &str, body: &str, action: gameui::PanelAction) {
+        self.panel_data.modal = Some(gameui::Modal {
+            title: title.to_string(),
+            body: body.to_string(),
+            actions: vec![
+                ("Confirm".to_string(), action),
+                ("Cancel".to_string(), gameui::PanelAction::ModalClose),
+            ],
+        });
+    }
+
+    fn refresh_sentry(&mut self) {
+        self.panel_data.sentry_ok =
+            self.core.sentry_available() && self.core.sentry_get() == 1;
+    }
+
+    fn fetch_catalog(&mut self) {
+        let search = self.panel_data.search_input.borrow().text.clone();
+        self.core.catalog_fetch(
+            &search,
+            &self.panel_data.catalog.category.clone(),
+            self.panel_data.catalog.sort,
+            self.panel_data.catalog.page_num.max(1),
+        );
+        self.panel_data.catalog.state = "loading".to_string();
+    }
+
+    fn open_panel(&mut self, panel: gameui::Panel) {
+        match &panel {
+            gameui::Panel::Mods { online: true, .. } => {
+                if self.panel_data.catalog.state.is_empty() {
+                    self.fetch_catalog();
+                }
+            }
+            gameui::Panel::Console => {
+                self.panel_data.console_lines = self
+                    .core
+                    .console_history()
+                    .iter()
+                    .map(|line| format!("> {line}"))
+                    .collect();
+            }
+            gameui::Panel::Logs { filter } => {
+                if !filter.is_empty() {
+                    self.panel_data.log_filter.borrow_mut().text = filter.clone();
+                }
+            }
+            _ => {}
+        }
+        self.panel_data.panel = Some(panel);
+    }
+
+    fn poll_panels(&mut self, sched: &Scheduler) {
+        if !self.core_initialized {
+            if matches!(
+                self.panel_data.panel,
+                Some(gameui::Panel::Settings { .. } | gameui::Panel::Tuner)
+            ) {
+                let path = std::env::var("DUSK_DISC_PATH")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .or_else(|| disc::remembered().map(|path| path.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                self.panel_data.settings =
+                    Some(serde_json::json!({ "backend.isoPath": path }));
+            }
+            return;
+        }
+        if sched.held_keys.contains(&PhysicalKey::F11) && !self.prev_keys.contains(&PhysicalKey::F11) {
+            if matches!(self.panel_data.panel, Some(gameui::Panel::Console)) {
+                self.panel_data.panel = None;
+            } else {
+                self.open_panel(gameui::Panel::Console);
+            }
+        }
+        self.panel_data.speedrun = self.core.speedrun_active();
+        if self.frame_no % 60 == 0 {
+            self.refresh_sentry();
+        }
+        if !self.prelaunch
+            && let Some(value) = self.core.toasts_snapshot()
+        {
+            if let Some(items) = value.as_array() {
+                self.panel_data.toasts = items
+                    .iter()
+                    .map(|item| gameui::Toast {
+                        kind: item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        title: item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        content: item
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                    .collect();
+            }
+        }
+        let panel = self.panel_data.panel.clone();
+        match panel {
+            Some(gameui::Panel::Settings { .. } | gameui::Panel::Tuner) => {
+                if let Some(value) = self.core.settings_snapshot() {
+                    self.panel_data.settings = Some(value);
+                }
+            }
+            Some(gameui::Panel::Mods { online: true, .. }) => {
+                if let Some(value) = self.core.catalog_poll() {
+                    match value.get("state").and_then(|v| v.as_str()) {
+                        Some("ready") => {
+                            self.panel_data.catalog.page_num =
+                                value.get("page").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                            self.panel_data.catalog.page = Some(value);
+                            self.panel_data.catalog.state = "ready".to_string();
+                            self.panel_data.catalog.error.clear();
+                        }
+                        Some("error") => {
+                            self.panel_data.catalog.state = "error".to_string();
+                            self.panel_data.catalog.error = value
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("fetch failed")
+                                .to_string();
+                        }
+                        Some("loading") => {
+                            self.panel_data.catalog.state = "loading".to_string();
+                        }
+                        _ => {}
+                    }
+                }
+                if self.panel_data.catalog.detail_loading
+                    && let Some(value) = self.core.catalog_detail_poll()
+                {
+                    match value.get("state").and_then(|v| v.as_str()) {
+                        Some("ready") => {
+                            self.panel_data.catalog.detail = Some(value);
+                            self.panel_data.catalog.detail_loading = false;
+                        }
+                        Some("error") | Some("idle") => {
+                            self.panel_data.catalog.detail_loading = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(gameui::Panel::Mods { online: false, .. }) => {
+                if let Some(value) = self.core.mods_snapshot() {
+                    self.panel_data.mods = Some(value);
+                }
+            }
+            Some(gameui::Panel::Saves { save_name, backups_open }) => {
+                if let Some(value) = self.core.saves_snapshot() {
+                    self.panel_data.saves = Some(value);
+                }
+                if save_name.is_empty()
+                    && let Some(first) = self
+                        .panel_data
+                        .saves
+                        .as_ref()
+                        .and_then(|root| root.get("saves"))
+                        .and_then(|v| v.as_array())
+                        .and_then(|items| items.first())
+                        .and_then(|entry| entry.get("saveName"))
+                        .and_then(|v| v.as_str())
+                        .map(|name| name.to_string())
+                {
+                    self.panel_data.panel = Some(gameui::Panel::Saves {
+                        save_name: first,
+                        backups_open,
+                    });
+                } else if backups_open {
+                    if let Some(value) = self.core.save_backups(&save_name) {
+                        self.panel_data.save_backups = Some(value);
+                    }
+                }
+            }
+            Some(gameui::Panel::Logs { .. }) => {
+                if let Some(value) = self.core.logs_tail(300)
+                    && let Some(items) = value.as_array()
+                {
+                    self.panel_data.logs = items.clone();
+                }
+            }
+            Some(gameui::Panel::Warp { .. }) => {
+                if let Some(value) = self.core.warp_stages() {
+                    self.panel_data.warp = Some(value);
+                }
+            }
+            Some(gameui::Panel::Controller { port, capturing }) => {
+                if let Some(value) = self.core.binds_snapshot() {
+                    self.panel_data.binds = Some(value);
+                }
+                if let Some(action_idx) = capturing {
+                    if sched.held_keys.contains(&PhysicalKey::Escape) {
+                        self.panel_data.panel = Some(gameui::Panel::Controller {
+                            port,
+                            capturing: None,
+                        });
+                    } else if let Some(pad) = sched.gamepads.first() {
+                        let pressed = pad
+                            .pressed
+                            .iter()
+                            .find(|button| !self.prev_pad.contains(button));
+                        if let Some(button) = pressed {
+                            let value = sdl_button(*button);
+                            self.core.bind_set(port as i32, action_idx as i32, value);
+                            self.panel_data.panel = Some(gameui::Panel::Controller {
+                                port,
+                                capturing: None,
+                            });
+                        }
+                    }
+                }
+            }
+            Some(gameui::Panel::Achievements) => {
+                if let Some(value) = self.core.achievements_snapshot() {
+                    self.panel_data.achievements = Some(value);
+                }
+            }
+            Some(gameui::Panel::EditorDev { .. }) => {
+                if let Some(value) = self.core.editor_snapshot() {
+                    self.panel_data.editor = Some(value);
+                }
+            }
+            Some(gameui::Panel::Console) | None => {}
+        }
+        if self.panel_data.menu_open
+            && self.panel_data.panel.is_none()
+            && let Some(value) = self.core.settings_snapshot()
+        {
+            self.panel_data.settings = Some(value);
+        }
+    }
+
+    fn poll_prelaunch_info(&mut self) {
+        if !self.core_initialized || self.frame_no % 5 != 0 {
+            return;
+        }
+        if !self.prelaunch && !self.panel_data.menu_open {
+            return;
+        }
+        let Some(info) = self.core.prelaunch_info() else {
+            return;
+        };
+        let text = |key: &str| {
+            info.get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let flag = |key: &str| info.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+        let validation = info.get("validation").and_then(|v| v.as_i64()).unwrap_or(0);
+        let pending_validation = info
+            .get("pendingValidation")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let configured = text("configuredDiscPath");
+        let active = text("activeDiscPath");
+        let pending = text("pendingDiscPath");
+        let status = if !pending.is_empty() {
+            3
+        } else if flag("restartPending") {
+            6
+        } else if configured.is_empty() && active.is_empty() {
+            0
+        } else if flag("configuredDiscCanLaunch") {
+            1
+        } else if validation == 6 {
+            3
+        } else if (1..=4).contains(&validation) {
+            4
+        } else {
+            5
+        };
+        self.ui_state.disc_status.set(status as i32);
+        self.ui_state.disc_detail.replace(text("discDetail"));
+        self.ui_state.validation.set(validation as i32);
+        self.ui_state.pending_validation.set(pending_validation as i32);
+        self.ui_state.pending_disc_path.replace(pending.clone());
+        self.ui_state.error_string.replace(text("errorString"));
+        self.ui_state.language_notice.set(flag("languageNotice"));
+        self.ui_state.lang_unavailable.replace(text("langUnavailable"));
+        self.ui_state.lang_current.replace(text("langCurrent"));
+        self.ui_state.restart_pending.set(flag("restartPending"));
+        self.ui_state.current_mode.replace(text("currentMode"));
+        self.ui_state.can_cycle.set(flag("canCycleModes"));
+        self.ui_state.mods_ready.set(flag("modsInitialized"));
+        if let Some(modes) = info.get("modes").and_then(|v| v.as_array()) {
+            self.ui_state.modes.replace(
+                modes
+                    .iter()
+                    .map(|mode| {
+                        (
+                            mode.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            mode.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        if !self.prelaunch || self.panel_data.panel.is_some() || self.panel_data.modal.is_some() {
+            return;
+        }
+        let error_string = text("errorString");
+        let candidate = if !pending.is_empty() {
+            Some((
+                format!("mismatch:{pending}"),
+                gameui::Modal {
+                    title: "Disc Verification".to_string(),
+                    body: if error_string.is_empty() {
+                        "The selected disc image did not pass hash verification. It may be corrupt or modified."
+                            .to_string()
+                    } else {
+                        error_string.clone()
+                    },
+                    actions: vec![
+                        (
+                            "Use Anyway".to_string(),
+                            gameui::PanelAction::ConfirmMismatch,
+                        ),
+                        (
+                            "Select Disc".to_string(),
+                            gameui::PanelAction::DiscPick,
+                        ),
+                        ("Cancel".to_string(), gameui::PanelAction::ModalClose),
+                    ],
+                },
+            ))
+        } else if flag("languageNotice") {
+            Some((
+                format!("lang:{}", text("langUnavailable")),
+                gameui::Modal {
+                    title: "Language Notice".to_string(),
+                    body: format!(
+                        "{} is not available in this disc. Language set to {}.",
+                        text("langUnavailable"),
+                        text("langCurrent")
+                    ),
+                    actions: vec![("OK".to_string(), gameui::PanelAction::ModalClose)],
+                },
+            ))
+        } else if flag("restartPending") {
+            Some((
+                "restart".to_string(),
+                gameui::Modal {
+                    title: "Restart Required".to_string(),
+                    body: "Dusklight must restart to apply changes.".to_string(),
+                    actions: vec![
+                        (
+                            "Restart to Menu".to_string(),
+                            gameui::PanelAction::RestartToMenu,
+                        ),
+                        ("Cancel".to_string(), gameui::PanelAction::ModalClose),
+                    ],
+                },
+            ))
+        } else if status == 4 && !error_string.is_empty() {
+            Some((
+                format!("error:{error_string}"),
+                gameui::Modal {
+                    title: "Disc Error".to_string(),
+                    body: error_string.clone(),
+                    actions: vec![
+                        ("Select Disc".to_string(), gameui::PanelAction::DiscPick),
+                        ("OK".to_string(), gameui::PanelAction::ModalClose),
+                    ],
+                },
+            ))
+        } else {
+            None
+        };
+        if let Some((key, modal)) = candidate
+            && key != self.prelaunch_modal_key
+        {
+            self.prelaunch_modal_key = key;
+            self.panel_data.modal = Some(modal);
+        }
+    }
+
+    fn editor_group_count(&self, group: &str) -> i32 {
+        match group {
+            "swords" => self
+                .panel_data
+                .editor
+                .as_ref()
+                .and_then(|snap| snap.get("swords"))
+                .and_then(|v| v.as_array())
+                .map(|items| items.len() as i32)
+                .unwrap_or(0),
+            "shields" => self
+                .panel_data
+                .editor
+                .as_ref()
+                .and_then(|snap| snap.get("shields"))
+                .and_then(|v| v.as_array())
+                .map(|items| items.len() as i32)
+                .unwrap_or(0),
+            "clothing" => 4,
+            "fused" => 3,
+            "mirrors" => 3,
+            "skills" => 7,
+            "letters" => 16,
+            _ => 0,
+        }
+    }
+
+    fn handle_synthetic(&mut self, key: &str) -> bool {
+        if !key.starts_with("__") {
+            return false;
+        }
+        match key {
+            "__noop" => {}
+            "__playVanilla" => {
+                self.panel_data.modal = None;
+                if self.core.prelaunch_try_play() == 1 {
+                    self.prelaunch = false;
+                }
+            }
+            "__restartToMenu" => {
+                self.confirm_modal(
+                    "Restart to Menu",
+                    "Restart Dusklight to the main menu?",
+                    gameui::PanelAction::RestartToMenu,
+                );
+            }
+            "__fpsCycle" => {
+                if !self.setting_bool("game.enableFpsOverlay") {
+                    self.core
+                        .settings_set("game.enableFpsOverlay", &serde_json::json!(true));
+                } else if self.setting_i64("game.fpsOverlayCorner") < 3 {
+                    let corner = self.setting_i64("game.fpsOverlayCorner") + 1;
+                    self.core
+                        .settings_set("game.fpsOverlayCorner", &serde_json::json!(corner));
+                } else {
+                    self.core
+                        .settings_set("game.enableFpsOverlay", &serde_json::json!(false));
+                    self.core
+                        .settings_set("game.fpsOverlayCorner", &serde_json::json!(0));
+                }
+                if let Some(value) = self.core.settings_snapshot() {
+                    self.panel_data.settings = Some(value);
+                }
+            }
+            "__notifCycle" => {
+                let ach = self.setting_bool("game.enableAchievementToasts");
+                let ctl = self.setting_bool("game.enableControllerToasts");
+                let (next_ach, next_ctl) = match (ach, ctl) {
+                    (true, true) => (true, false),
+                    (true, false) => (false, true),
+                    (false, true) => (false, false),
+                    _ => (true, true),
+                };
+                self.core.settings_set(
+                    "game.enableAchievementToasts",
+                    &serde_json::json!(next_ach),
+                );
+                self.core.settings_set(
+                    "game.enableControllerToasts",
+                    &serde_json::json!(next_ctl),
+                );
+                if let Some(value) = self.core.settings_snapshot() {
+                    self.panel_data.settings = Some(value);
+                }
+            }
+            "__sentryToggle" => {
+                self.core.sentry_set(self.core.sentry_get() != 1);
+                self.refresh_sentry();
+            }
+            "__openDataFolder" => {
+                self.core.open_data_path();
+            }
+            "__catalogSortCycle" => {
+                self.panel_data.catalog.sort =
+                    (self.panel_data.catalog.sort + 1).rem_euclid(6);
+                self.panel_data.catalog.page_num = 1;
+                self.fetch_catalog();
+            }
+            "__catalogCategoryCycle" => {
+                let slugs: Vec<String> = self
+                    .panel_data
+                    .catalog
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.get("categories"))
+                    .and_then(|cats| cats.as_array())
+                    .map(|cats| {
+                        cats.iter()
+                            .filter_map(|cat| cat.get("slug"))
+                            .filter_map(|slug| slug.as_str())
+                            .map(|slug| slug.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if slugs.is_empty() {
+                    self.fetch_catalog();
+                } else {
+                    let current = self.panel_data.catalog.category.clone();
+                    let next = if current.is_empty() {
+                        slugs[0].clone()
+                    } else {
+                        match slugs.iter().position(|slug| *slug == current) {
+                            Some(index) if index + 1 < slugs.len() => slugs[index + 1].clone(),
+                            Some(_) => String::new(),
+                            None => slugs[0].clone(),
+                        }
+                    };
+                    self.panel_data.catalog.category = next;
+                    self.panel_data.catalog.page_num = 1;
+                    self.fetch_catalog();
+                }
+            }
+            "__catalogPageNext" => {
+                let page_count = self
+                    .panel_data
+                    .catalog
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.get("pageCount"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1)
+                    .max(1);
+                let current = self.panel_data.catalog.page_num.max(1) as i64;
+                self.panel_data.catalog.page_num = (current % page_count + 1) as i32;
+                self.fetch_catalog();
+            }
+            "__warpInternal" => {
+                if let Some(gameui::Panel::Warp { internal, .. }) = self.panel_data.panel {
+                    let toggled = !internal;
+                    if let Some(gameui::Panel::Warp {
+                        region,
+                        map,
+                        room,
+                        point,
+                        layer,
+                        ..
+                    }) = self.panel_data.panel
+                    {
+                        self.panel_data.panel = Some(gameui::Panel::Warp {
+                            region,
+                            map,
+                            room,
+                            point,
+                            layer,
+                            internal: toggled,
+                        });
+                    }
+                }
+            }
+            "__warpLayerUp" | "__warpLayerDown" => {
+                if let Some(gameui::Panel::Warp {
+                    region,
+                    map,
+                    room,
+                    point,
+                    layer,
+                    internal,
+                }) = self.panel_data.panel
+                {
+                    let delta = if key == "__warpLayerUp" { 1 } else { -1 };
+                    self.panel_data.panel = Some(gameui::Panel::Warp {
+                        region,
+                        map,
+                        room,
+                        point,
+                        layer: (layer + delta).clamp(-1, 15),
+                        internal,
+                    });
+                }
+            }
+            "__editorPickBack" => {
+                if let Some(gameui::Panel::EditorDev { tab, .. }) = self.panel_data.panel {
+                    self.panel_data.panel = Some(gameui::Panel::EditorDev {
+                        tab,
+                        picking: None,
+                    });
+                }
+            }
+            "__editorDefaultSlots" => {
+                self.core.editor_set_number("__slotDefaults", 0);
+            }
+            "__editorClearSlots" => {
+                self.core.editor_set_number("__slotClear", 0);
+            }
+            _ => {
+                if let Some(rest) = key.strip_prefix("__tab") {
+                    if let Ok(tab) = rest.parse::<usize>()
+                        && matches!(self.panel_data.panel, Some(gameui::Panel::Settings { .. }))
+                    {
+                        self.panel_data.panel = Some(gameui::Panel::Settings { tab });
+                    }
+                } else if let Some(rest) = key.strip_prefix("__editorTab") {
+                    if let Ok(tab) = rest.parse::<usize>()
+                        && let Some(gameui::Panel::EditorDev { .. }) = self.panel_data.panel
+                    {
+                        self.panel_data.panel = Some(gameui::Panel::EditorDev {
+                            tab,
+                            picking: None,
+                        });
+                    }
+                } else if let Some(rest) = key.strip_prefix("__editorPick:") {
+                    if let Some(gameui::Panel::EditorDev { tab, .. }) = self.panel_data.panel {
+                        if let Some(text_key) = rest.strip_prefix("text:") {
+                            let current = self
+                                .panel_data
+                                .editor
+                                .as_ref()
+                                .and_then(|snap| snap.get(text_key))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            self.panel_data.editor_text.borrow_mut().text = current;
+                            self.panel_data.editor_text_key = text_key.to_string();
+                        }
+                        self.panel_data.panel = Some(gameui::Panel::EditorDev {
+                            tab,
+                            picking: Some(rest.to_string()),
+                        });
+                    }
+                } else if let Some(group) = key.strip_prefix("__editorGroupAll:") {
+                    let count = self.editor_group_count(group);
+                    for index in 0..count {
+                        let bridge_index = if group == "mirrors" { index + 1 } else { index };
+                        self.core.editor_toggle_group(group, bridge_index, true);
+                    }
+                } else if let Some(group) = key.strip_prefix("__editorGroupNone:") {
+                    let count = self.editor_group_count(group);
+                    for index in 0..count {
+                        let bridge_index = if group == "mirrors" { index + 1 } else { index };
+                        self.core.editor_toggle_group(group, bridge_index, false);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn process_panel_action(&mut self) {
+        use gameui::PanelAction as A;
+        let Some(action) = self.panel_data.pending.borrow_mut().take() else {
+            return;
+        };
+        match action {
+            A::ClosePanel => {
+                self.panel_data.panel = None;
+            }
+            A::OpenPanel(panel) => self.open_panel(panel),
+            A::SetSetting(key, value) => {
+                if self.handle_synthetic(&key) {
+                    return;
+                }
+                self.core.settings_set(&key, &value);
+                if matches!(
+                    self.panel_data.panel,
+                    Some(gameui::Panel::Settings { .. } | gameui::Panel::Tuner)
+                ) && let Some(snapshot) = self.core.settings_snapshot()
+                {
+                    self.panel_data.settings = Some(snapshot);
+                }
+            }
+            A::DiscPick => {
+                self.panel_data.modal = None;
+                self.start_disc_pick();
+            }
+            A::EditTouchLayout => self.begin_touch_editor(),
+            A::ToggleFullscreen => {
+                let current = self.setting_bool("video.enableFullscreen");
+                self.core
+                    .settings_set("video.enableFullscreen", &serde_json::json!(!current));
+                if let Some(snapshot) = self.core.settings_snapshot() {
+                    self.panel_data.settings = Some(snapshot);
+                }
+            }
+            A::RestoreWindowSize => {
+                self.core
+                    .settings_set("video.enableFullscreen", &serde_json::json!(false));
+                self.core.restore_window_size();
+                if let Some(snapshot) = self.core.settings_snapshot() {
+                    self.panel_data.settings = Some(snapshot);
+                }
+            }
+            A::RestartToMenu => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Restart to Menu",
+                        "Restart Dusklight to the main menu?",
+                        A::RestartToMenu,
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.panel_data.panel = None;
+                    self.panel_data.menu_open = false;
+                    self.core.reset_to_prelaunch();
+                    self.prelaunch = true;
+                }
+            }
+            A::ResetGame => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Reset Game",
+                        "Reset the game?",
+                        A::ResetGame,
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.reset_game();
+                }
+            }
+            A::QuitGame => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Quit Dusklight",
+                        "Quit Dusklight?",
+                        A::QuitGame,
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.quit_game();
+                    self.core.shutdown();
+                    repame_shell::Quit::default().request();
+                }
+            }
+            A::ResetRun => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Reset Run",
+                        "Reset speedrun data and restart the run?",
+                        A::ResetRun,
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.reset_run();
+                }
+            }
+            A::ModToggle(id, on) => self.core.mod_set_enabled(&id, on),
+            A::ModUninstall(id) => {
+                let _ = self.core.mod_uninstall(&id);
+            }
+            A::ModReload(id) => {
+                let _ = self.core.mod_reload(&id);
+            }
+            A::ModInstallFile => {
+                self.start_file_pick(FilePickKind::ModInstall);
+            }
+            A::QueueAction(key, queue_action) => self.core.queue_action(&key, queue_action),
+            A::CatalogFetch => self.fetch_catalog(),
+            A::CatalogDetail(id) => {
+                self.core.catalog_detail_start(&id);
+                self.panel_data.catalog.detail = None;
+                self.panel_data.catalog.detail_loading = true;
+            }
+            A::CatalogInstall => {
+                self.core.catalog_install();
+            }
+            A::SaveDelete(name) => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal("Delete Save", "Delete this save file?", A::SaveDelete(name));
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.save_delete(&name);
+                }
+            }
+            A::SaveExport(name) => {
+                if let Some(dir) = disc::files_dir() {
+                    let temp = dir.join("dusk-export.zip");
+                    let ok = self
+                        .core
+                        .save_export(&name, false, &temp.to_string_lossy())
+                        .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+                        .unwrap_or(false);
+                    if ok {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.save_export_rx = Some(rx);
+                        disc::spawn_save_target(tx, format!("{name}.zip"), temp);
+                    } else {
+                        ui::log_control("save export failed");
+                    }
+                }
+            }
+            A::SaveImport(name) => {
+                self.start_file_pick(FilePickKind::SaveImport(name));
+            }
+            A::SaveBackupCreate(name) => {
+                self.core.save_backup_create(&name);
+            }
+            A::SaveBackupRestore(name, path) => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Restore Backup",
+                        "Restore this backup? The current save will be overwritten.",
+                        A::SaveBackupRestore(name, path),
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.save_backup_restore(&name, &path);
+                }
+            }
+            A::SaveBackupDelete(path) => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Delete Backup",
+                        "Delete this backup?",
+                        A::SaveBackupDelete(path),
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    let name = match &self.panel_data.panel {
+                        Some(gameui::Panel::Saves { save_name, .. }) => save_name.clone(),
+                        _ => String::new(),
+                    };
+                    self.core.save_backup_delete(&name, &path);
+                }
+            }
+            A::LogsClear => {
+                self.core.logs_clear();
+                self.panel_data.logs.clear();
+            }
+            A::ConsoleExec(text) => {
+                let text = text.trim().to_string();
+                if !text.is_empty() {
+                    let lines = self.core.console_exec(&text);
+                    self.panel_data.console_lines.push(format!("> {text}"));
+                    self.panel_data.console_lines.extend(lines);
+                    self.panel_data.console_input.borrow_mut().text.clear();
+                }
+            }
+            A::WarpGo => {
+                if let Some(gameui::Panel::Warp {
+                    region,
+                    map,
+                    room,
+                    point,
+                    layer,
+                    ..
+                }) = self.panel_data.panel
+                {
+                    let resolved = self
+                        .panel_data
+                        .warp
+                        .as_ref()
+                        .and_then(|root| root.as_array())
+                        .and_then(|regions| regions.get(region))
+                        .and_then(|entry| entry.get("maps"))
+                        .and_then(|maps| maps.as_array())
+                        .and_then(|maps| maps.get(map))
+                        .map(|entry| {
+                            let file = entry
+                                .get("file")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let room_entry = entry
+                                .get("rooms")
+                                .and_then(|v| v.as_array())
+                                .and_then(|rooms| rooms.get(room));
+                            let room_no = room_entry
+                                .and_then(|v| v.get("roomNo"))
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            let point_value = room_entry
+                                .and_then(|v| v.get("points"))
+                                .and_then(|v| v.as_array())
+                                .and_then(|points| points.get(point))
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            (file, point_value, room_no)
+                        });
+                    if let Some((file, point_value, room_no)) = resolved {
+                        self.core.warp_go(&file, point_value as i32, room_no as i32, layer);
+                    }
+                }
+                self.panel_data.panel = None;
+                self.panel_data.menu_open = false;
+            }
+            A::BindCaptureStart(action_idx) => {
+                if let Some(gameui::Panel::Controller { port, .. }) = self.panel_data.panel {
+                    self.panel_data.panel = Some(gameui::Panel::Controller {
+                        port,
+                        capturing: Some(action_idx),
+                    });
+                }
+            }
+            A::BindClearPort(port) => {
+                self.core.bind_clear_port(port as i32);
+            }
+            A::AchievementClear(key) => self.core.achievement_clear(&key),
+            A::AchievementsClearAll => {
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Clear Achievements",
+                        "Clear all achievements?",
+                        A::AchievementsClearAll,
+                    );
+                } else {
+                    self.panel_data.modal = None;
+                    self.core.achievements_clear();
+                }
+            }
+            A::EditorSetNumber(key, value) => {
+                self.core.editor_set_number(&key, value);
+            }
+            A::EditorSetString(key, value) => {
+                self.core.editor_set_string(&key, &value);
+                if let Some(gameui::Panel::EditorDev { tab, picking }) = self.panel_data.panel.clone() {
+                    if picking.as_deref().is_some_and(|pick| pick.starts_with("text:")) {
+                        self.panel_data.panel = Some(gameui::Panel::EditorDev {
+                            tab,
+                            picking: None,
+                        });
+                    }
+                }
+            }
+            A::EditorSetBool(key, value) => {
+                self.core.editor_set_bool(&key, value);
+            }
+            A::EditorToggleGroup(group, index, on) => {
+                self.core.editor_toggle_group(&group, index, on);
+            }
+            A::EditorItemBit(item_id, on) => {
+                self.core.editor_item_bit(item_id, on);
+            }
+            A::EditorItemsAll(owned) => self.core.editor_items_all(owned),
+            A::EditorBugToggle(species, field, on) => {
+                self.core.editor_bug_toggle(species, field, on);
+            }
+            A::EditorPick(key, _) => {
+                if let Some(gameui::Panel::EditorDev { tab, .. }) = self.panel_data.panel {
+                    self.panel_data.panel = Some(gameui::Panel::EditorDev {
+                        tab,
+                        picking: Some(key),
+                    });
+                }
+            }
+            A::MenuBarToggle => {
+                self.panel_data.menu_open = !self.panel_data.menu_open;
+            }
+            A::ConfirmMismatch => {
+                let pending = self.ui_state.pending_disc_path.borrow().clone();
+                if self.core.prelaunch_confirm_mismatch() && !pending.is_empty() {
+                    disc::remember(&std::path::PathBuf::from(&pending));
+                    set_env("DUSK_DISC_PATH", &pending);
+                }
+                self.panel_data.modal = None;
+            }
+            A::ModalClose => {
+                self.panel_data.modal = None;
+            }
+        }
+    }
+
     fn act(&mut self, action: ui::Action) {
         match action {
             ui::Action::SelectDiscOrPlay => {
                 ui::log_control("confirm 0");
-                let status = std::env::var("DUSK_DISC_STATUS").unwrap_or_else(|_| "none".to_string());
-                match status.as_str() {
-                    "none" => self.start_disc_pick(),
-                    "good" => self.prelaunch = false,
-                    _ => {}
+                match self.ui_state.disc_status.get() {
+                    0 => self.start_disc_pick(),
+                    2 => {}
+                    3 => {
+                        if self.panel_data.modal.is_none() {
+                            let body = self.ui_state.error_string.borrow().clone();
+                            self.panel_data.modal = Some(gameui::Modal {
+                                title: "Disc Verification".to_string(),
+                                body: if body.is_empty() {
+                                    "The selected disc image did not pass hash verification."
+                                        .to_string()
+                                } else {
+                                    body
+                                },
+                                actions: vec![
+                                    (
+                                        "Use Anyway".to_string(),
+                                        gameui::PanelAction::ConfirmMismatch,
+                                    ),
+                                    (
+                                        "Select Disc".to_string(),
+                                        gameui::PanelAction::DiscPick,
+                                    ),
+                                    ("Cancel".to_string(), gameui::PanelAction::ModalClose),
+                                ],
+                            });
+                            self.prelaunch_modal_key =
+                                format!("mismatch:{}", self.ui_state.pending_disc_path.borrow());
+                        }
+                    }
+                    4 => {
+                        if self.panel_data.modal.is_none() {
+                            let body = self.ui_state.error_string.borrow().clone();
+                            self.panel_data.modal = Some(gameui::Modal {
+                                title: "Disc Error".to_string(),
+                                body: if body.is_empty() {
+                                    "Disc unavailable.".to_string()
+                                } else {
+                                    body
+                                },
+                                actions: vec![
+                                    (
+                                        "Select Disc".to_string(),
+                                        gameui::PanelAction::DiscPick,
+                                    ),
+                                    ("OK".to_string(), gameui::PanelAction::ModalClose),
+                                ],
+                            });
+                        }
+                    }
+                    _ => {
+                        if self.core_initialized {
+                            match self.core.prelaunch_try_play() {
+                                1 => self.prelaunch = false,
+                                2 => {
+                                    self.panel_data.modal = Some(gameui::Modal {
+                                        title: "Game Mode".to_string(),
+                                        body: "The selected game mode failed to start. Reset to Vanilla?"
+                                            .to_string(),
+                                        actions: vec![
+                                            (
+                                                "Play Vanilla".to_string(),
+                                                gameui::PanelAction::SetSetting(
+                                                    "__playVanilla".to_string(),
+                                                    serde_json::json!(true),
+                                                ),
+                                            ),
+                                            (
+                                                "Cancel".to_string(),
+                                                gameui::PanelAction::ModalClose,
+                                            ),
+                                        ],
+                                    });
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            self.prelaunch = false;
+                        }
+                    }
+                }
+            }
+            ui::Action::CycleModePrev => {
+                if self.core_initialized {
+                    self.core.prelaunch_cycle_mode(-1);
+                }
+            }
+            ui::Action::CycleModeNext => {
+                if self.core_initialized {
+                    self.core.prelaunch_cycle_mode(1);
                 }
             }
             ui::Action::SelectDisc => {
                 ui::log_control("select disc");
                 self.start_disc_pick();
             }
+            ui::Action::EditTouchLayout => {
+                ui::log_control("edit touch layout");
+                self.begin_touch_editor();
+            }
+            ui::Action::EditorSave => {
+                ui::log_control("editor save");
+                self.core.touch_layout_commit();
+                self.editor = None;
+            }
+            ui::Action::EditorCancel => {
+                ui::log_control("editor cancel");
+                self.core.touch_layout_cancel();
+                self.editor = None;
+            }
+            ui::Action::EditorReset => {
+                let confirm = self.editor.as_ref().is_some_and(|editor| editor.confirm_reset);
+                if confirm {
+                    ui::log_control("editor reset");
+                    self.core.touch_layout_reset_working();
+                    if let Some(editor) = self.editor.as_mut() {
+                        editor.entries = self.core.touch_layout_all();
+                        editor.selected = None;
+                        editor.drag = None;
+                        editor.confirm_reset = false;
+                    }
+                } else if let Some(editor) = self.editor.as_mut() {
+                    editor.confirm_reset = true;
+                }
+            }
             ui::Action::Settings => {
                 ui::log_control("confirm 1");
-                *self.ui_state.panel.borrow_mut() = "settings".into();
+                let tab = match self.panel_data.panel {
+                    Some(gameui::Panel::Settings { tab }) => tab,
+                    _ => 0,
+                };
+                self.open_panel(gameui::Panel::Settings { tab });
             }
             ui::Action::Mods => {
                 ui::log_control("confirm 2");
-                *self.ui_state.panel.borrow_mut() = "mods".into();
+                self.open_panel(gameui::Panel::Mods {
+                    online: false,
+                    selected: None,
+                });
             }
             ui::Action::Quit => {
                 ui::log_control("confirm 3");
-                self.core.shutdown();
-                repame_shell::Quit::default().request();
+                if self.panel_data.modal.is_none() {
+                    self.confirm_modal(
+                        "Quit Dusklight",
+                        "Quit Dusklight?",
+                        gameui::PanelAction::QuitGame,
+                    );
+                }
             }
             ui::Action::Close => {
-                if self.ui_state.panel.borrow().is_empty() {
-                    ui::log_control("back");
-                } else {
+                if self.panel_data.modal.is_some() {
+                    self.panel_data.modal = None;
+                } else if self.panel_data.panel.is_some() {
                     self.close_panel();
+                } else if self.panel_data.menu_open {
+                    self.panel_data.menu_open = false;
+                } else {
+                    ui::log_control("back");
                 }
             }
             ui::Action::Menu => {
                 if !self.prelaunch && self.core_initialized {
-                    self.core.toggle_menu();
+                    self.panel_data.menu_open = !self.panel_data.menu_open;
+                    if self.panel_data.menu_open {
+                        self.panel_data.panel = None;
+                    }
                 }
                 ui::log_control("menu");
             }
@@ -712,7 +2034,10 @@ impl Host {
                 ui::log_control(&format!("focus {focus}"));
             }
             nav::NavAction::Confirm => {
-                if self.prelaunch && self.ui_state.panel.borrow().is_empty() {
+                if self.prelaunch
+                    && self.panel_data.panel.is_none()
+                    && self.panel_data.modal.is_none()
+                {
                     let focus = self.ui_state.focus.get();
                     self.ui_state.activation.set(Some(ui::LAUNCHER_ACTIONS[focus]));
                 }
@@ -727,36 +2052,92 @@ impl Host {
     }
 
     fn close_panel(&mut self) -> bool {
-        let mut panel = self.ui_state.panel.borrow_mut();
-        if panel.is_empty() {
+        if self.panel_data.panel.is_none() {
             return false;
         }
-        panel.clear();
+        self.panel_data.panel = None;
         true
     }
 
     fn view(&mut self, sched: &Scheduler, ctx: &repose_core::RenderContext) -> View {
         repose_core::request_frame();
+        let scale = sched.scale.max(1e-6);
+        self.panel_data.dp_size = (
+            sched.size.0 as f32 / scale,
+            sched.size.1 as f32 / scale,
+        );
+        let mut overlays: Vec<View> = vec![];
+        if self.panel_data.panel.is_some() {
+            overlays.push(gameui::panel_view(&self.panel_data));
+        }
+        if let Some(modal) = &self.panel_data.modal {
+            overlays.push(gameui::modal_view(modal, &self.panel_data.pending));
+        }
         let content = if self.prelaunch {
-            let assets = self.ui_assets.get_or_insert_with(|| ui::Assets::load(ctx));
-            let elapsed = self.intro_started_at.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
-            ui::view(ctx, sched, assets, &self.ui_state, elapsed)
-        } else {
-            ZStack(Modifier::new().fill_max_size()).child(vec![
-                Callback::embedded_view(
-                    Modifier::new().fill_max_size(),
-                    GameViewport::new(self.frame.clone(), self.screen_size.clone()),
-                ),
-                ui::touch_overlay(
+            let base = if let Some(editor) = self.editor.as_ref() {
+                ui::touch_editor(
                     &self.ui_state,
-                    sched.size.0 as f32 / sched.scale,
-                    sched.size.1 as f32 / sched.scale,
-                ),
-            ])
+                    editor,
+                    ctx,
+                    sched.size.0 as f32 / scale,
+                    sched.size.1 as f32 / scale,
+                )
+            } else {
+                let assets = self.ui_assets.get_or_insert_with(|| ui::Assets::load(ctx));
+                let elapsed = self.intro_started_at.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+                ui::view(ctx, sched, assets, &self.ui_state, elapsed)
+            };
+            if overlays.is_empty() {
+                base
+            } else {
+                let mut children = vec![base];
+                children.extend(overlays);
+                ZStack(Modifier::new().fill_max_size()).child(children)
+            }
+        } else {
+            let mut children = vec![Callback::embedded_view(
+                Modifier::new().fill_max_size(),
+                GameViewport::new(self.frame.clone(), self.screen_size.clone()),
+            )];
+            if let Some(editor) = self.editor.as_ref() {
+                children.push(ui::touch_editor(
+                    &self.ui_state,
+                    editor,
+                    ctx,
+                    sched.size.0 as f32 / scale,
+                    sched.size.1 as f32 / scale,
+                ));
+            } else {
+                children.push(ui::touch_overlay(&self.ui_state, ctx));
+                if !self.panel_data.toasts.is_empty()
+                    && self.panel_data.panel.is_none()
+                    && self.panel_data.modal.is_none()
+                {
+                    children.push(gameui::toasts_view(&self.panel_data));
+                }
+                if self.panel_data.menu_open
+                    && self.panel_data.panel.is_none()
+                    && self.panel_data.modal.is_none()
+                {
+                    let current_mode = self.ui_state.current_mode.borrow().clone();
+                    let achievements_visible = current_mode.is_empty()
+                        || current_mode == "vanilla"
+                        || current_mode == "vanilla_speedrun";
+                    children.push(gameui::menu_bar_view(
+                        &self.panel_data,
+                        self.setting_bool("backend.enableAdvancedSettings"),
+                        self.panel_data.speedrun,
+                        achievements_visible,
+                    ));
+                }
+            }
+            children.extend(overlays);
+            ZStack(Modifier::new().fill_max_size()).child(children)
         };
         let tracker = self.touch_menu.clone();
         let pending = self.touch_menu_pending.clone();
         let staging = self.staging.clone();
+        let panel_state = self.ui_state.panel.clone();
         let prelaunch = self.prelaunch;
         let scale = sched.scale;
         let touch = move |event: PointerEvent| {
@@ -764,6 +2145,17 @@ impl Host {
                 return;
             }
             if !prelaunch {
+                if panel_state.borrow().is_empty()
+                    && tracker.borrow_mut().event(
+                        event.id.0,
+                        event.event,
+                        event.window_position,
+                        scale,
+                        Instant::now(),
+                    )
+                {
+                    pending.set(pending.get() + 1);
+                }
                 let dp = glam::Vec2::new(
                     event.window_position.x / scale.max(1e-6),
                     event.window_position.y / scale.max(1e-6),
@@ -780,13 +2172,15 @@ impl Host {
                 repose_core::request_frame();
                 return;
             }
-            if tracker.borrow_mut().event(
-                event.id.0,
-                event.event,
-                event.window_position,
-                scale,
-                Instant::now(),
-            ) {
+            if panel_state.borrow().is_empty()
+                && tracker.borrow_mut().event(
+                    event.id.0,
+                    event.event,
+                    event.window_position,
+                    scale,
+                    Instant::now(),
+                )
+            {
                 pending.set(pending.get() + 1);
                 repose_core::request_frame();
             }

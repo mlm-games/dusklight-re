@@ -1961,4 +1961,28 @@ EditorWindow::EditorWindow() {
     });
 }
 
+std::string editor_item_name(int id) {
+    return std::string(get_item_name(static_cast<u8>(id)));
+}
+
+std::vector<std::pair<int, std::string>> editor_equip_items() {
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& [itemId, item] : itemMap) {
+        if (item.m_type == ITEMTYPE_EQUIP_e) {
+            out.push_back({itemId, std::string(item.m_name.c_str())});
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<int, std::string>> editor_all_items() {
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& [itemId, item] : itemMap) {
+        if (can_edit_item_first_bit(itemId, item)) {
+            out.push_back({itemId, std::string(item.m_name.c_str())});
+        }
+    }
+    return out;
+}
+
 }  // namespace dusk::ui

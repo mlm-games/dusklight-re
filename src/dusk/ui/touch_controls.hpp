@@ -2,6 +2,7 @@
 
 #include "controls.hpp"
 #include "document.hpp"
+#include "touch_snapshot.h"
 
 #include "dusk/action_bindings.h"
 #include "dusk/menu_pointer.h"
@@ -34,6 +35,7 @@ public:
     void hide(bool close) override;
     void update() override;
     void sync_virtual_input() noexcept;
+    void fill_snapshot(TouchSnapshot& out) const;
 
 private:
     struct StickTouch {

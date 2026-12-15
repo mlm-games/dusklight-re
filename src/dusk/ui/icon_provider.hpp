@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 class J2DPane;
 
@@ -19,5 +20,13 @@ uint64_t midna_icon_revision() noexcept;
 std::string item_icon_source_for_button(Control control);
 std::string item_count_label_for_button(Control control);
 std::optional<float> item_oil_fill_for_button(Control control) noexcept;
+
+struct IconPixels {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+std::optional<IconPixels> icon_rgba_for_source(const std::string& source) noexcept;
 
 }  // namespace dusk::ui

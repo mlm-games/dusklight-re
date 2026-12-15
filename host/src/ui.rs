@@ -58,11 +58,17 @@ pub fn install_fonts() {
 pub enum Action {
     SelectDiscOrPlay,
     SelectDisc,
+    EditTouchLayout,
+    EditorSave,
+    EditorReset,
+    EditorCancel,
     Settings,
     Mods,
     Quit,
     Close,
     Menu,
+    CycleModePrev,
+    CycleModeNext,
 }
 
 pub const LAUNCHER_ACTIONS: [Action; 4] =
@@ -77,9 +83,24 @@ pub struct State {
     pub panel: Rc<RefCell<String>>,
     pub render_scale: Rc<Cell<u8>>,
     pub aspect: Rc<Cell<u8>>,
-    pub touch_buttons: Rc<Cell<u16>>,
-    pub stick: Rc<Cell<[f32; 2]>>,
-    pub stick_active: Rc<Cell<bool>>,
+    pub disc_status: Rc<Cell<i32>>,
+    pub disc_detail: Rc<RefCell<String>>,
+    pub update_text: Rc<RefCell<String>>,
+    pub modes: Rc<RefCell<Vec<(String, String)>>>,
+    pub current_mode: Rc<RefCell<String>>,
+    pub can_cycle: Rc<Cell<bool>>,
+    pub mods_ready: Rc<Cell<bool>>,
+    pub validation: Rc<Cell<i32>>,
+    pub pending_validation: Rc<Cell<i32>>,
+    pub pending_disc_path: Rc<RefCell<String>>,
+    pub error_string: Rc<RefCell<String>>,
+    pub language_notice: Rc<Cell<bool>>,
+    pub lang_unavailable: Rc<RefCell<String>>,
+    pub lang_current: Rc<RefCell<String>>,
+    pub restart_pending: Rc<Cell<bool>>,
+    pub touch_snap: Rc<Cell<crate::touch::TouchSnapshot>>,
+    pub icons: Rc<RefCell<std::collections::HashMap<u32, (u64, u32, u32, Vec<u8>)>>>,
+    pub icon_handles: Rc<RefCell<std::collections::HashMap<u32, (u64, ImageHandle)>>>,
     button_bounds: Rc<Cell<[Option<Rect>; LAUNCHER_ACTIONS.len()]>>,
 }
 
@@ -273,8 +294,16 @@ pub fn view(
     let width = menu_width(window_dp_w);
 
     let version = env_or("DUSK_VERSION", "dev");
-    let disc_status = env_or("DUSK_DISC_STATUS", "none");
-    let disc_label = match disc_status.as_str() {
+    let disc_status = match state.disc_status.get() {
+        1 => "good",
+        2 => "verifying",
+        3 => "mismatch",
+        4 => "bad",
+        5 => "unknown",
+        6 => "pending",
+        _ => "none",
+    };
+    let disc_label = match disc_status {
         "good" => "Disc ready.",
         "bad" => "Disc unavailable.",
         "mismatch" => "Disc hash mismatch.",
@@ -283,11 +312,16 @@ pub fn view(
         "verifying" => "Verifying disc...",
         _ => "No disc image found.",
     };
-    let update_state = env_or("DUSK_UPDATE_STATE", "checking");
+    let update_state = state.update_text.borrow().clone();
     let disc_detail = if disc_status == "none" {
         None
     } else {
-        Some(env_or("DUSK_DISC_DETAIL", "Unknown • USA Rev. 0"))
+        let detail = state.disc_detail.borrow().clone();
+        Some(if detail.is_empty() {
+            "Unknown • USA Rev. 0".to_string()
+        } else {
+            detail
+        })
     };
 
     let hero_layout_w = if mobile { mobile_menu_column_width(window_dp_w) } else { width };
@@ -323,13 +357,27 @@ pub fn view(
         Column(Modifier::new().gap(4.dp()).width(hero_layout_w.dp())).child(vec![eyebrow, logo])
     };
     apply_intro(&mut hero, elapsed, 0.1);
-    let play_label = if disc_status == "none" { "Select Disc Image" } else { "Play" };
-    let labels = [play_label, "Settings", "Mods", "Quit"];
+    let play_label = if disc_status == "none" {
+        "Select Disc Image".to_string()
+    } else {
+        let current = state.current_mode.borrow().clone();
+        let modes = state.modes.borrow();
+        if current.is_empty() {
+            "Play".to_string()
+        } else {
+            modes
+                .iter()
+                .find(|(id, _)| *id == current)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "Play".to_string())
+        }
+    };
+    let labels = [play_label.as_str(), "Settings", "Mods", "Quit"];
     let mut buttons = labels
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let disabled = false;
+            let disabled = i == 2 && !state.mods_ready.get();
             let mut button = button(
                 i,
                 label.to_string(),
@@ -347,17 +395,27 @@ pub fn view(
                 32.0,
             );
             apply_intro(&mut button, elapsed, 0.2 + i as f32 * 0.1);
-            if i == 0 && env_or("DUSK_CAN_CYCLE", "0") == "1" {
+            if i == 0 && state.can_cycle.get() {
+                let prev_activation = state.activation.clone();
+                let next_activation = state.activation.clone();
                 ZStack(Modifier::new().width(record_w.dp()).height(54.dp()))
                     .child(vec![
                         button,
                         Box(Modifier::new()
                             .absolute()
-                            .inset(Some(-48.dp()), None, None, None))
+                            .inset(Some(-48.dp()), None, None, None)
+                            .on_click(move || {
+                                prev_activation.set(Some(Action::CycleModePrev));
+                                repose_core::request_frame();
+                            }))
                         .child(icon("\u{e5cb}", 30.0).color(WHITE)),
                         Box(Modifier::new()
                             .absolute()
-                            .inset(None, None, Some(-48.dp()), None))
+                            .inset(None, None, Some(-48.dp()), None)
+                            .on_click(move || {
+                                next_activation.set(Some(Action::CycleModeNext));
+                                repose_core::request_frame();
+                            }))
                         .child(icon("\u{e5cc}", 30.0).color(WHITE)),
                     ])
             } else {
@@ -520,84 +578,6 @@ pub fn view(
             .child(controller_warning()),
         );
     }
-    if !panel.is_empty() {
-        let back = state.activation.clone();
-        let title = match panel.as_str() {
-            "settings" => "SETTINGS",
-            "mods" => "MODS",
-            other => other,
-        };
-        let mut panel_rows = vec![glow_text(title.to_string(), 32.0, ACCENT, TextAlign::Left)];
-        if panel == "settings" {
-            let scale_cell = state.render_scale.clone();
-            let scale_label = match state.render_scale.get() {
-                1 => "1x",
-                2 => "2x",
-                3 => "3x",
-                _ => "Auto",
-            };
-            panel_rows.push(settings_row(
-                format!("Render scale: {scale_label}"),
-                move || scale_cell.set((scale_cell.get() + 1) % 4),
-            ));
-            let aspect_cell = state.aspect.clone();
-            let aspect_label = match state.aspect.get() {
-                crate::settings::ASPECT_FIT => "Fit",
-                crate::settings::ASPECT_FILL => "Fill",
-                _ => "Game",
-            };
-            panel_rows.push(settings_row(
-                format!("Aspect: {aspect_label}"),
-                move || aspect_cell.set((aspect_cell.get() + 1) % 3),
-            ));
-            let disc_activation = state.activation.clone();
-            let disc_name = env_or("DUSK_DISC_DETAIL", "None");
-            panel_rows.push(settings_row(format!("Disc: {disc_name}"), move || {
-                disc_activation.set(Some(Action::SelectDisc));
-            }));
-        } else if panel == "mods" {
-            panel_rows.push(glow_text(
-                "No mods loaded.".to_string(),
-                20.0,
-                MUTED,
-                TextAlign::Left,
-            ));
-        }
-        panel_rows.push(
-            Box(Modifier::new()
-                .width(200.dp())
-                .height(54.dp())
-                .padding_values(PaddingValues {
-                    left: 16.dp(),
-                    right: 16.dp(),
-                    top: 8.dp(),
-                    bottom: 8.dp(),
-                })
-                .background(MENU_HOVER)
-                .clip_rounded(8.dp())
-                .content_alignment(Alignment::Center)
-                .on_click(move || {
-                    back.set(Some(Action::Close));
-                    repose_core::request_frame();
-                }))
-            .child(
-                Text("BACK".to_string())
-                    .font_family("Fira Sans Condensed")
-                    .size(32.sp())
-                    .color(WHITE)
-                    .single_line(),
-            ),
-        );
-        children.push(
-            Box(Modifier::new()
-                .absolute()
-                .inset(Some(96.dp()), Some(72.dp()), Some(96.dp()), Some(72.dp()))
-                .background(POPUP_BG)
-                .clip_rounded(14.dp())
-                .padding(24.dp()))
-            .child(Column(Modifier::new().gap(16.dp())).child(panel_rows)),
-        );
-    }
     if fade < 1.0 {
         children.push(
             Box(Modifier::new().fill_max_size().background(Color(
@@ -612,93 +592,576 @@ pub fn view(
     ZStack(Modifier::new().fill_max_size()).child(children)
 }
 
-pub struct OverlayLayout {
-    pub stick_center: Vec2,
-    pub stick_radius: f32,
-    pub buttons: [(u32, Vec2, f32); 8],
+const CTRL_A: usize = 0;
+const CTRL_B: usize = 1;
+const CTRL_X: usize = 2;
+const CTRL_Y: usize = 3;
+const CTRL_Z: usize = 4;
+const CTRL_L: usize = 5;
+const CTRL_R: usize = 6;
+const CTRL_SKIP: usize = 11;
+
+fn icon_handle(state: &State, ctx: &RenderContext, which: u32, rev: u64) -> Option<ImageHandle> {
+    if let Some((cached_rev, handle)) = state.icon_handles.borrow().get(&which)
+        && *cached_rev == rev
+    {
+        return Some(*handle);
+    }
+    let (icon_rev, w, h, rgba) = state.icons.borrow().get(&which)?.clone();
+    if icon_rev != rev {
+        return None;
+    }
+    let handle = ctx.alloc_image_handle();
+    ctx.set_image_rgba8(handle, w, h, rgba, false);
+    state.icon_handles.borrow_mut().insert(which, (rev, handle));
+    Some(handle)
 }
 
-pub fn overlay_layout(dp_w: f32, dp_h: f32) -> OverlayLayout {
-    use crate::abi;
-    let stick_center = Vec2 { x: 104.0, y: dp_h - 104.0 };
-    let pad = Vec2 { x: dp_w - 104.0, y: dp_h - 104.0 };
-    OverlayLayout {
-        stick_center,
-        stick_radius: 58.0,
-        buttons: [
-            (abi::BUTTON_A, pad, 34.0),
-            (abi::BUTTON_B, Vec2 { x: pad.x - 58.0, y: pad.y + 36.0 }, 24.0),
-            (abi::BUTTON_X, Vec2 { x: pad.x + 58.0, y: pad.y - 6.0 }, 24.0),
-            (abi::BUTTON_Y, Vec2 { x: pad.x - 6.0, y: pad.y - 56.0 }, 24.0),
-            (abi::BUTTON_L, Vec2 { x: 84.0, y: 48.0 }, 30.0),
-            (abi::BUTTON_R, Vec2 { x: dp_w - 84.0, y: 48.0 }, 30.0),
-            (abi::BUTTON_Z, Vec2 { x: dp_w - 196.0, y: dp_h - 196.0 }, 24.0),
-            (abi::BUTTON_START, Vec2 { x: dp_w / 2.0, y: 40.0 }, 22.0),
-        ],
+fn scaled_rect(rect: crate::touch::TouchRect, factor: f32) -> crate::touch::TouchRect {
+    let w = rect.w * factor;
+    let h = rect.h * factor;
+    crate::touch::TouchRect {
+        l: rect.l + (rect.w - w) * 0.5,
+        t: rect.t + (rect.h - h) * 0.5,
+        w,
+        h,
     }
 }
 
-fn overlay_circle(center: Vec2, r: f32, label: &str, pressed: bool, font_size: f32) -> View {
+fn face_button(
+    state: &State,
+    ctx: &RenderContext,
+    snap: &crate::touch::TouchSnapshot,
+    index: usize,
+    label: &str,
+    which_icon: Option<u32>,
+    base_bg: Color,
+    pressed_bg: Color,
+    radius: f32,
+    font_size: f32,
+) -> View {
+    let pressed = snap.ctrl_pressed[index];
+    let rect = if pressed {
+        scaled_rect(snap.ctrl_rect[index], 0.94)
+    } else {
+        snap.ctrl_rect[index]
+    };
+    let has_icon = which_icon.is_some_and(|w| snap.show_icon[w as usize]);
+    let mut inner = vec![];
+    if let Some(which) = which_icon
+        && has_icon
+        && let Some(handle) = icon_handle(state, ctx, which, snap.icon_rev[which as usize])
+    {
+        let icon_w = (rect.w * 0.76).max(1.0);
+        let icon_h = (rect.h * 0.76).max(1.0);
+        inner.push(
+            Box(Modifier::new()
+                .width(icon_w.dp())
+                .height(icon_h.dp())
+                .content_alignment(Alignment::Center))
+            .child(
+                Image(Modifier::new().fill_max_size(), handle).image_fit(ImageFit::Contain),
+            ),
+        );
+    }
+    let letter_color = if has_icon {
+        Color(255, 255, 255, 224)
+    } else {
+        Color(248, 244, 232, 230)
+    };
+    let letter_size = if has_icon { 12.0 } else { font_size };
+    let mut letter_box = if has_icon {
+        Box(Modifier::new()
+            .absolute()
+            .inset(
+                Some((rect.w - 20.0).dp()),
+                None,
+                Some(2.dp()),
+                Some(6.dp()),
+            )
+            .content_alignment(Alignment::Center))
+    } else {
+        Box(Modifier::new()
+            .width(rect.w.dp())
+            .height(rect.h.dp())
+            .content_alignment(Alignment::Center))
+    };
+    letter_box = letter_box.child(
+        Text(label.to_string())
+            .font_family("Fira Sans Condensed")
+            .size(letter_size.sp())
+            .color(letter_color)
+            .single_line(),
+    );
+    inner.push(letter_box);
+    if let Some(which) = which_icon
+        && (which == 1 || which == 2)
+        && snap.oil[which as usize] >= 0.0
+    {
+        let fill_w = (34.0 * snap.oil[which as usize]).max(0.0);
+        inner.push(
+            Box(Modifier::new()
+                .absolute()
+                .inset(Some(12.dp()), None, Some((-5.0f32).dp()), None)
+                .width(34.dp())
+                .height(8.dp())
+                .clip_rounded(3.dp())
+                .background(Color(18, 14, 10, 179))
+                .border(1.dp(), Color(42, 32, 18, 209), 3.dp()))
+            .child(
+                Box(Modifier::new()
+                    .width(fill_w.dp())
+                    .height(6.dp())
+                    .clip_rounded(2.dp())
+                    .background(Color(255, 232, 74, 255))),
+            ),
+        );
+    }
+    if let Some(which) = which_icon
+        && (which == 1 || which == 2)
+        && snap.show_icon[which as usize]
+    {
+        let count = &snap.count[(which - 1) as usize];
+        let end = count.iter().position(|&b| b == 0).unwrap_or(count.len());
+        let text = String::from_utf8_lossy(&count[..end]).into_owned();
+        if !text.is_empty() {
+            inner.push(
+                Box(Modifier::new()
+                    .absolute()
+                    .inset(Some(6.dp()), None, Some(5.dp()), None)
+                    .clip_rounded(4.dp())
+                    .background(Color(0, 0, 0, 133))
+                    .padding_values(PaddingValues {
+                        left: 3.dp(),
+                        right: 3.dp(),
+                        top: 1.dp(),
+                        bottom: 1.dp(),
+                    }))
+                .child(
+                    Text(text)
+                        .font_family("Fira Sans Condensed")
+                        .size(10.sp())
+                        .color(Color(255, 255, 255, 235))
+                        .single_line(),
+                ),
+            );
+        }
+    }
     Box(Modifier::new()
         .absolute()
-        .inset(Some((center.x - r).dp()), Some((center.y - r).dp()), None, None)
-        .width((r * 2.0).dp())
-        .height((r * 2.0).dp())
-        .clip_rounded(r.dp())
-        .background(if pressed {
-            Color(254, 230, 133, 190)
-        } else {
-            Color(0, 0, 0, 80)
-        })
-        .border(2.dp(), Color(255, 255, 255, 90), r.dp())
+        .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+        .width(rect.w.dp())
+        .height(rect.h.dp())
+        .clip_rounded(radius.dp())
+        .background(if pressed { pressed_bg } else { base_bg })
+        .border(
+            1.dp(),
+            if pressed {
+                Color(255, 255, 255, 122)
+            } else {
+                Color(255, 255, 255, 56)
+            },
+            radius.dp(),
+        )
+        .content_alignment(Alignment::Center))
+    .child(ZStack(Modifier::new().fill_max_size()).child(inner))
+}
+
+fn pill_button(
+    rect: crate::touch::TouchRect,
+    label: &str,
+    pressed: bool,
+    active: bool,
+    base_bg: Color,
+    pressed_bg: Color,
+    border_pressed: Color,
+    font_size: f32,
+) -> View {
+    Box(Modifier::new()
+        .absolute()
+        .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+        .width(rect.w.dp())
+        .height(rect.h.dp())
+        .clip_rounded(23.dp())
+        .background(if pressed || active { pressed_bg } else { base_bg })
+        .border(
+            1.dp(),
+            if pressed || active {
+                border_pressed
+            } else {
+                Color(255, 255, 255, 56)
+            },
+            23.dp(),
+        )
         .content_alignment(Alignment::Center))
     .child(
         Text(label.to_string())
             .font_family("Fira Sans Condensed")
             .size(font_size.sp())
-            .color(if pressed { Color(0, 0, 0, 255) } else { WHITE })
+            .color(Color(248, 244, 232, 230))
             .single_line(),
     )
 }
 
-pub fn touch_overlay(state: &State, dp_w: f32, dp_h: f32) -> View {
-    use crate::abi;
-    let layout = overlay_layout(dp_w, dp_h);
-    let pressed_bits = state.touch_buttons.get() as u32;
-    let stick = state.stick.get();
-    let mut children = vec![overlay_circle(
-        layout.stick_center,
-        layout.stick_radius,
-        "",
-        false,
-        20.0,
-    )];
-    let knob = Vec2 {
-        x: layout.stick_center.x + stick[0] * 30.0,
-        y: layout.stick_center.y + stick[1] * 30.0,
+fn glyph_button(
+    rect: crate::touch::TouchRect,
+    glyph: char,
+    pressed: bool,
+    in_bar: bool,
+) -> View {
+    let bg = if pressed {
+        Color(63, 78, 90, 173)
+    } else if in_bar {
+        Color(0, 0, 0, 0)
+    } else {
+        Color(22, 24, 28, 122)
     };
-    children.push(overlay_circle(knob, 27.0, "", state.stick_active.get(), 20.0));
-    let labels = [
-        (abi::BUTTON_A, "A"),
-        (abi::BUTTON_B, "B"),
-        (abi::BUTTON_X, "X"),
-        (abi::BUTTON_Y, "Y"),
-        (abi::BUTTON_L, "L"),
-        (abi::BUTTON_R, "R"),
-        (abi::BUTTON_Z, "Z"),
-        (abi::BUTTON_START, "START"),
-    ];
-    for (bit, center, r) in layout.buttons {
-        let label = labels.iter().find(|(b, _)| *b == bit).map(|(_, l)| *l).unwrap_or("");
-        let font_size = if r >= 30.0 { 22.0 } else { 16.0 };
-        children.push(overlay_circle(
-            center,
-            r,
-            label,
-            pressed_bits & bit != 0,
-            font_size,
+    Box(Modifier::new()
+        .absolute()
+        .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+        .width(rect.w.dp())
+        .height(rect.h.dp())
+        .clip_rounded(if in_bar { 0.dp() } else { 23.dp() })
+        .background(bg)
+        .content_alignment(Alignment::Center))
+    .child(icon(&glyph.to_string(), 26.0).color(Color(248, 244, 232, 230)))
+}
+
+pub fn touch_overlay(state: &State, ctx: &RenderContext) -> View {
+    let snap = state.touch_snap.get();
+    if !snap.visible {
+        return ZStack(Modifier::new().fill_max_size()).child(vec![]);
+    }
+    let mut children = vec![];
+    if snap.stick_active {
+        let r = snap.stick_radius;
+        children.push(
+            Box(Modifier::new()
+                .absolute()
+                .inset(
+                    Some((snap.stick_cx - r).dp()),
+                    Some((snap.stick_cy - r).dp()),
+                    None,
+                    None,
+                )
+                .width((r * 2.0).dp())
+                .height((r * 2.0).dp())
+                .clip_rounded(r.dp())
+                .background(Color(18, 20, 24, 89))
+                .border(1.dp(), Color(255, 255, 255, 51), r.dp()))
+            .child(
+                Box(Modifier::new()
+                    .width((snap.stick_radius * 0.71).dp())
+                    .height((snap.stick_radius * 0.71).dp())
+                    .clip_rounded((snap.stick_radius * 0.36).dp())
+                    .border(
+                        1.dp(),
+                        Color(255, 255, 255, 46),
+                        (snap.stick_radius * 0.36).dp(),
+                    )),
+            ),
+        );
+        let kr = snap.knob_radius;
+        children.push(
+            Box(Modifier::new()
+                .absolute()
+                .inset(
+                    Some((snap.knob_cx - kr).dp()),
+                    Some((snap.knob_cy - kr).dp()),
+                    None,
+                    None,
+                )
+                .width((kr * 2.0).dp())
+                .height((kr * 2.0).dp())
+                .clip_rounded(kr.dp())
+                .background(Color(238, 236, 226, 140))
+                .border(1.dp(), Color(255, 255, 255, 115), kr.dp())),
+        );
+    }
+    if snap.action_bar_visible {
+        let rect = snap.action_bar_rect;
+        let seg_w = rect.w / 4.0;
+        let mut bar_children = vec![];
+        let glyphs = ['\u{eb0e}', '\u{f4c9}', '\u{e55b}', '\u{e034}'];
+        let pressed_idx = [8usize, 7, 10, 9];
+        for (i, glyph) in glyphs.iter().enumerate() {
+            let seg = crate::touch::TouchRect {
+                l: rect.l + seg_w * i as f32,
+                t: rect.t,
+                w: seg_w,
+                h: rect.h,
+            };
+            bar_children.push(glyph_button(
+                seg,
+                *glyph,
+                snap.ctrl_pressed[pressed_idx[i]],
+                true,
+            ));
+            if i < 3 {
+                bar_children.push(
+                    Box(Modifier::new()
+                        .absolute()
+                        .inset(
+                            Some((rect.l + seg_w * (i as f32 + 1.0) - 0.5).dp()),
+                            Some((rect.t + (rect.h - 24.0) * 0.5).dp()),
+                            None,
+                            None,
+                        )
+                        .width(1.dp())
+                        .height(24.dp())
+                        .background(Color(255, 255, 255, 46))),
+                );
+            }
+        }
+        children.push(
+            Box(Modifier::new()
+                .absolute()
+                .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+                .width(rect.w.dp())
+                .height(rect.h.dp())
+                .clip_rounded(23.dp())
+                .background(Color(22, 24, 28, 122))
+                .border(1.dp(), Color(255, 255, 255, 56), 23.dp()))
+            .child(ZStack(Modifier::new().fill_max_size()).child(bar_children)),
+        );
+    }
+    if snap.ctrl_visible[CTRL_SKIP] {
+        children.push(glyph_button(
+            scaled_rect(snap.ctrl_rect[CTRL_SKIP], if snap.ctrl_pressed[CTRL_SKIP] { 0.94 } else { 1.0 }),
+            '\u{e044}',
+            snap.ctrl_pressed[CTRL_SKIP],
+            false,
         ));
     }
+    if snap.ctrl_visible[CTRL_L] {
+        children.push(pill_button(
+            snap.ctrl_rect[CTRL_L],
+            "L",
+            snap.ctrl_pressed[CTRL_L],
+            snap.l_active,
+            Color(22, 24, 28, 122),
+            Color(57, 116, 133, 189),
+            Color(128, 222, 234, 184),
+            28.0,
+        ));
+    }
+    if snap.ctrl_visible[CTRL_R] {
+        children.push(pill_button(
+            snap.ctrl_rect[CTRL_R],
+            "R",
+            snap.ctrl_pressed[CTRL_R],
+            false,
+            Color(22, 24, 28, 122),
+            Color(63, 78, 90, 173),
+            Color(255, 255, 255, 122),
+            28.0,
+        ));
+    }
+    if snap.ctrl_visible[CTRL_Z] {
+        let mut z_rect = snap.ctrl_rect[CTRL_Z];
+        if snap.ctrl_pressed[CTRL_Z] {
+            z_rect = scaled_rect(z_rect, 0.94);
+        }
+        children.push(face_button(
+            state,
+            ctx,
+            &snap,
+            CTRL_Z,
+            "Z",
+            Some(3),
+            Color(118, 79, 158, 148),
+            Color(139, 91, 187, 209),
+            23.0,
+            28.0,
+        ));
+        let _ = z_rect;
+    }
+    let faces = [
+        (CTRL_A, "A", None, Color(34, 112, 123, 158), 37.0, 31.0),
+        (CTRL_B, "B", Some(0), Color(161, 61, 66, 148), 29.0, 28.0),
+        (CTRL_X, "X", Some(1), Color(83, 115, 151, 143), 29.0, 28.0),
+        (CTRL_Y, "Y", Some(2), Color(113, 91, 150, 138), 29.0, 28.0),
+    ];
+    for (index, label, which, bg, radius, font) in faces {
+        if !snap.ctrl_visible[index] {
+            continue;
+        }
+        children.push(face_button(
+            state,
+            ctx,
+            &snap,
+            index,
+            label,
+            which,
+            bg,
+            Color(63, 78, 90, 173),
+            radius,
+            font,
+        ));
+    }
+    ZStack(Modifier::new().fill_max_size()).child(children)
+}
+
+pub fn touch_editor(
+    state: &State,
+    editor: &crate::touch::EditorState,
+    ctx: &RenderContext,
+    dp_w: f32,
+    dp_h: f32,
+) -> View {
+    let mut children = vec![Box(Modifier::new()
+        .fill_max_size()
+        .background(Color(0, 0, 0, 150)))];
+    for (i, entry) in editor.entries.iter().enumerate() {
+        let props = crate::touch::ControlProps::from(entry);
+        let rect = crate::touch::resolve_layout(&props, dp_w, dp_h);
+        let selected = editor.selected == Some(i);
+        let label = match entry.control {
+            0 => "A",
+            1 => "B",
+            2 => "X",
+            3 => "Y",
+            4 => "Z",
+            5 => "L",
+            6 => "R",
+            11 => "SKIP",
+            _ => "",
+        };
+        if entry.id_str() == "actionBar" {
+            children.push(
+                Box(Modifier::new()
+                    .absolute()
+                    .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+                    .width(rect.w.dp())
+                    .height(rect.h.dp())
+                    .clip_rounded(23.dp())
+                    .background(if selected {
+                        Color(63, 78, 90, 173)
+                    } else {
+                        Color(22, 24, 28, 122)
+                    })
+                    .border(
+                        2.dp(),
+                        if selected { ACCENT } else { Color(255, 255, 255, 56) },
+                        23.dp(),
+                    )
+                    .content_alignment(Alignment::Center))
+                .child(
+                    Text("Items  FP  Map  Collections".to_string())
+                        .font_family("Fira Sans Condensed")
+                        .size(14.sp())
+                        .color(WHITE)
+                        .single_line(),
+                ),
+            );
+        } else {
+            let r = (rect.w.min(rect.h)) * 0.5;
+            children.push(
+                Box(Modifier::new()
+                    .absolute()
+                    .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
+                    .width(rect.w.dp())
+                    .height(rect.h.dp())
+                    .clip_rounded(r.dp())
+                    .background(if selected {
+                        Color(63, 78, 90, 173)
+                    } else {
+                        Color(22, 24, 28, 122)
+                    })
+                    .border(
+                        2.dp(),
+                        if selected { ACCENT } else { Color(255, 255, 255, 56) },
+                        r.dp(),
+                    )
+                    .content_alignment(Alignment::Center))
+                .child(
+                    Text(label.to_string())
+                        .font_family("Fira Sans Condensed")
+                        .size(20.sp())
+                        .color(WHITE)
+                        .single_line(),
+                ),
+            );
+        }
+        if selected {
+            for (_, center) in crate::touch::handle_centers(rect) {
+                children.push(
+                    Box(Modifier::new()
+                        .absolute()
+                        .inset(Some((center[0] - 7.0).dp()), Some((center[1] - 7.0).dp()), None, None)
+                        .width(14.dp())
+                        .height(14.dp())
+                        .background(ACCENT)),
+                );
+            }
+        }
+    }
+    let activation = state.activation.clone();
+    let save_a = activation.clone();
+    let reset_a = activation.clone();
+    let cancel_a = activation.clone();
+    let reset_label = if editor.confirm_reset { "Confirm reset?" } else { "Reset" };
+    children.push(
+        Box(Modifier::new()
+            .absolute()
+            .inset(Some((dp_w * 0.5 - 180.0).dp()), None, Some(24.dp()), None))
+        .child(
+            Row(Modifier::new().gap(12.dp())).child(vec![
+                Box(Modifier::new()
+                    .width(110.dp())
+                    .height(48.dp())
+                    .clip_rounded(8.dp())
+                    .background(ACCENT)
+                    .content_alignment(Alignment::Center)
+                    .on_click(move || {
+                        save_a.set(Some(Action::EditorSave));
+                        repose_core::request_frame();
+                    }))
+                .child(
+                    Text("Save".to_string())
+                        .font_family("Fira Sans Condensed")
+                        .size(20.sp())
+                        .color(BLACK)
+                        .single_line(),
+                ),
+                Box(Modifier::new()
+                    .width(130.dp())
+                    .height(48.dp())
+                    .clip_rounded(8.dp())
+                    .background(MENU_HOVER)
+                    .content_alignment(Alignment::Center)
+                    .on_click(move || {
+                        reset_a.set(Some(Action::EditorReset));
+                        repose_core::request_frame();
+                    }))
+                .child(
+                    Text(reset_label.to_string())
+                        .font_family("Fira Sans Condensed")
+                        .size(20.sp())
+                        .color(WHITE)
+                        .single_line(),
+                ),
+                Box(Modifier::new()
+                    .width(110.dp())
+                    .height(48.dp())
+                    .clip_rounded(8.dp())
+                    .background(MENU_HOVER)
+                    .content_alignment(Alignment::Center)
+                    .on_click(move || {
+                        cancel_a.set(Some(Action::EditorCancel));
+                        repose_core::request_frame();
+                    }))
+                .child(
+                    Text("Cancel".to_string())
+                        .font_family("Fira Sans Condensed")
+                        .size(20.sp())
+                        .color(WHITE)
+                        .single_line(),
+                ),
+            ]),
+        ),
+    );
+    let _ = ctx;
     ZStack(Modifier::new().fill_max_size()).child(children)
 }
 

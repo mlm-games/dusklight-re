@@ -762,6 +762,20 @@ void unregister_icon_texture_provider() noexcept {
     midna_icon_state() = {};
 }
 
+std::optional<IconPixels> icon_rgba_for_source(const std::string& source) noexcept {
+    auto texture = source.rfind(kMeterScheme, 0) == 0 ? meter_texture_provider(source)
+                                                      : icon_provider(source);
+    if (!texture) {
+        return std::nullopt;
+    }
+    IconPixels out;
+    out.width = texture->width;
+    out.height = texture->height;
+    const auto* bytes = reinterpret_cast<const uint8_t*>(texture->rgba8.data());
+    out.rgba.assign(bytes, bytes + texture->rgba8.size());
+    return out;
+}
+
 void update_midna_icon_texture(J2DPane* pane) noexcept {
     auto& state = midna_icon_state();
     if (pane == nullptr || !pane->isVisible()) {
@@ -891,6 +905,9 @@ std::string item_count_label_for_button(Control) {
     return {};
 }
 std::optional<float> item_oil_fill_for_button(Control) noexcept {
+    return std::nullopt;
+}
+std::optional<IconPixels> icon_rgba_for_source(const std::string&) noexcept {
     return std::nullopt;
 }
 
