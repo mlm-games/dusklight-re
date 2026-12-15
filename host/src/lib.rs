@@ -110,6 +110,7 @@ struct Host {
     file_pick_rx: Option<(std::sync::mpsc::Receiver<Option<std::path::PathBuf>>, FilePickKind)>,
     save_export_rx: Option<std::sync::mpsc::Receiver<bool>>,
     panel_data: gameui::PanelData,
+    pending_settings: Vec<(String, serde_json::Value)>,
     prelaunch_modal_key: String,
     editor: Option<touch::EditorState>,
     screen_size: Arc<std::sync::atomic::AtomicU64>,
@@ -194,6 +195,7 @@ impl Host {
             file_pick_rx: None,
             save_export_rx: None,
             panel_data: gameui::PanelData::default(),
+            pending_settings: Vec::new(),
             prelaunch_modal_key: String::new(),
             editor: None,
             screen_size: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -883,6 +885,15 @@ impl Host {
         });
     }
 
+    fn apply_setting(&mut self, key: &str, value: serde_json::Value) {
+        if self.core_initialized {
+            self.core.settings_set(key, &value);
+        } else {
+            self.pending_settings.retain(|(name, _)| name != key);
+            self.pending_settings.push((key.to_string(), value));
+        }
+    }
+
     fn setting_bool(&self, key: &str) -> bool {
         self.panel_data
             .settings
@@ -964,10 +975,22 @@ impl Host {
                     .filter(|value| !value.is_empty())
                     .or_else(|| disc::remembered().map(|path| path.to_string_lossy().into_owned()))
                     .unwrap_or_default();
-                self.panel_data.settings =
-                    Some(serde_json::json!({ "backend.isoPath": path }));
+                let mut object = serde_json::Map::new();
+                object.insert(
+                    "backend.isoPath".to_string(),
+                    serde_json::Value::String(path),
+                );
+                for (key, value) in &self.pending_settings {
+                    object.insert(key.clone(), value.clone());
+                }
+                self.panel_data.settings = Some(serde_json::Value::Object(object));
             }
             return;
+        }
+        if !self.pending_settings.is_empty() {
+            for (key, value) in std::mem::take(&mut self.pending_settings) {
+                self.apply_setting(&key, value);
+            }
         }
         if sched.held_keys.contains(&PhysicalKey::F11) && !self.prev_keys.contains(&PhysicalKey::F11) {
             if matches!(self.panel_data.panel, Some(gameui::Panel::Console)) {
@@ -1326,17 +1349,13 @@ impl Host {
             }
             "__fpsCycle" => {
                 if !self.setting_bool("game.enableFpsOverlay") {
-                    self.core
-                        .settings_set("game.enableFpsOverlay", &serde_json::json!(true));
+                    self.apply_setting("game.enableFpsOverlay", serde_json::json!(true));
                 } else if self.setting_i64("game.fpsOverlayCorner") < 3 {
                     let corner = self.setting_i64("game.fpsOverlayCorner") + 1;
-                    self.core
-                        .settings_set("game.fpsOverlayCorner", &serde_json::json!(corner));
+                    self.apply_setting("game.fpsOverlayCorner", serde_json::json!(corner));
                 } else {
-                    self.core
-                        .settings_set("game.enableFpsOverlay", &serde_json::json!(false));
-                    self.core
-                        .settings_set("game.fpsOverlayCorner", &serde_json::json!(0));
+                    self.apply_setting("game.enableFpsOverlay", serde_json::json!(false));
+                    self.apply_setting("game.fpsOverlayCorner", serde_json::json!(0));
                 }
                 if let Some(value) = self.core.settings_snapshot() {
                     self.panel_data.settings = Some(value);
@@ -1351,13 +1370,13 @@ impl Host {
                     (false, true) => (false, false),
                     _ => (true, true),
                 };
-                self.core.settings_set(
+                self.apply_setting(
                     "game.enableAchievementToasts",
-                    &serde_json::json!(next_ach),
+                    serde_json::json!(next_ach),
                 );
-                self.core.settings_set(
+                self.apply_setting(
                     "game.enableControllerToasts",
-                    &serde_json::json!(next_ctl),
+                    serde_json::json!(next_ctl),
                 );
                 if let Some(value) = self.core.settings_snapshot() {
                     self.panel_data.settings = Some(value);
@@ -1549,7 +1568,7 @@ impl Host {
                 if self.handle_synthetic(&key) {
                     return;
                 }
-                self.core.settings_set(&key, &value);
+                self.apply_setting(&key, value);
                 if matches!(
                     self.panel_data.panel,
                     Some(gameui::Panel::Settings { .. } | gameui::Panel::Tuner)
@@ -1565,16 +1584,16 @@ impl Host {
             A::EditTouchLayout => self.begin_touch_editor(),
             A::ToggleFullscreen => {
                 let current = self.setting_bool("video.enableFullscreen");
-                self.core
-                    .settings_set("video.enableFullscreen", &serde_json::json!(!current));
+                self.apply_setting("video.enableFullscreen", serde_json::json!(!current));
                 if let Some(snapshot) = self.core.settings_snapshot() {
                     self.panel_data.settings = Some(snapshot);
                 }
             }
             A::RestoreWindowSize => {
-                self.core
-                    .settings_set("video.enableFullscreen", &serde_json::json!(false));
-                self.core.restore_window_size();
+                self.apply_setting("video.enableFullscreen", serde_json::json!(false));
+                if self.core_initialized {
+                    self.core.restore_window_size();
+                }
                 if let Some(snapshot) = self.core.settings_snapshot() {
                     self.panel_data.settings = Some(snapshot);
                 }

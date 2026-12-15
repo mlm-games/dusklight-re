@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use repose_core::{
-    Alignment, Color, Modifier, RenderContext, ScrollAxisBinding, TextAlign, UnitExt, Vec2, View,
+    Alignment, Color, Modifier, UnitExt, View, scroll::ScrollState,
 };
 use repose_ui::{
     BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, TextStyle, ViewExt,
@@ -134,6 +134,7 @@ pub struct PanelData {
     pub log_filter: Rc<RefCell<TextFieldState>>,
     pub editor_text: Rc<RefCell<TextFieldState>>,
     pub editor_text_key: String,
+    pub scrolls: Rc<RefCell<std::collections::HashMap<String, Rc<ScrollState>>>>,
 }
 
 impl PanelData {
@@ -530,16 +531,46 @@ fn window_box(title: &str, data: &PanelData, content: View) -> View {
     )
 }
 
-fn scroll_column(children: Vec<View>) -> View {
-    Box(Modifier::new().fill_max_size()).child(
-        Column(Modifier::new()
-            .fill_max_size()
-            .vertical_scroll(ScrollAxisBinding {
-                show_scrollbar: true,
-                ..Default::default()
-            })
-            .gap(6.dp()))
-        .child(children),
+fn scroll_state_for(data: &PanelData) -> Rc<ScrollState> {
+    let key = match &data.panel {
+        Some(Panel::Settings { tab }) => format!("settings{tab}"),
+        Some(Panel::Mods { online, .. }) => format!("mods{online}"),
+        Some(Panel::Saves { .. }) => "saves".to_string(),
+        Some(Panel::Logs { .. }) => "logs".to_string(),
+        Some(Panel::Console) => "console".to_string(),
+        Some(Panel::Tuner) => "tuner".to_string(),
+        Some(Panel::Warp { .. }) => "warp".to_string(),
+        Some(Panel::Controller { port, .. }) => format!("controller{port}"),
+        Some(Panel::Achievements) => "achievements".to_string(),
+        Some(Panel::EditorDev { tab, picking }) => {
+            format!("editor{tab}:{}", picking.as_deref().unwrap_or(""))
+        }
+        None => "none".to_string(),
+    };
+    data.scrolls
+        .borrow_mut()
+        .entry(key)
+        .or_insert_with(|| Rc::new(ScrollState::new()))
+        .clone()
+}
+
+fn tabbed_box(title: &str, data: &PanelData, tab_row: View, rows: Vec<View>) -> View {
+    window_box(
+        title,
+        data,
+        Column(Modifier::new().fill_max_size().gap(12.dp())).child(vec![
+            tab_row,
+            Box(Modifier::new().fill_max_width().weight(1.0))
+                .child(scroll_column(data, rows)),
+        ]),
+    )
+}
+
+fn scroll_column(data: &PanelData, children: Vec<View>) -> View {
+    repose_ui::scroll::ScrollArea(
+        Modifier::new().fill_max_size(),
+        scroll_state_for(data),
+        Column(Modifier::new().fill_max_width().gap(6.dp())).child(children),
     )
 }
 
@@ -714,14 +745,15 @@ fn settings_view(data: &PanelData, tab_index: usize) -> View {
             ),
         );
     }
-    let mut rows = vec![Row(Modifier::new().gap(8.dp())).child(tab_row)];
+    let tab_row_view = Row(Modifier::new().gap(8.dp())).child(tab_row);
+    let mut rows = vec![];
     for section in tab.sections {
         rows.push(section_title(section.title));
         for row in section.rows {
             rows.push(setting_row_view(data, row));
         }
     }
-    window_box("Settings", data, scroll_column(rows))
+    tabbed_box("Settings", data, tab_row_view, rows)
 }
 
 fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View {
@@ -735,7 +767,7 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
             .on_click({ let p = pending.clone(); let sel = selected.clone(); move || { *p.borrow_mut() = Some(PanelAction::OpenPanel(Panel::Mods { online: true, selected: sel.clone() })); repose_core::request_frame(); } }))
         .child(Text("Online".to_string()).font_family("Fira Sans Condensed").size(17.sp()).color(if online { BLACK } else { TEXT }).single_line()),
     ]);
-    let mut rows = vec![tab_row];
+    let mut rows = vec![];
     if !online {
         rows.push(row_button("Install from file".into(), "".into(), false, &data.pending, PanelAction::ModInstallFile));
         if let Some(mods) = data.mods.as_ref().and_then(|m| m.get("mods")).and_then(|m| m.as_array()) {
@@ -881,7 +913,7 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
             rows.push(row_button("Install".into(), "".into(), false, &data.pending, PanelAction::CatalogInstall));
         }
     }
-    window_box("Mods", data, scroll_column(rows))
+    tabbed_box("Mods", data, tab_row, rows)
 }
 
 fn saves_view(data: &PanelData, save_name: &str, backups_open: bool) -> View {
@@ -930,7 +962,7 @@ fn saves_view(data: &PanelData, save_name: &str, backups_open: bool) -> View {
             }
         }
     }
-    window_box("Saves", data, scroll_column(rows))
+    window_box("Saves", data, scroll_column(data, rows))
 }
 
 fn logs_view(data: &PanelData) -> View {
@@ -957,7 +989,7 @@ fn logs_view(data: &PanelData) -> View {
                 .modifier(Modifier::new().padding_values(repose_core::PaddingValues { left: 10.dp(), right: 10.dp(), top: 2.dp(), bottom: 2.dp() })),
         );
     }
-    window_box("Logs", data, scroll_column(rows))
+    window_box("Logs", data, scroll_column(data, rows))
 }
 
 fn console_view(data: &PanelData) -> View {
@@ -988,7 +1020,7 @@ fn console_view(data: &PanelData) -> View {
             .child(Text("Run".to_string()).font_family("Fira Sans Condensed").size(18.sp()).color(BLACK).single_line()),
         ]),
     );
-    window_box("Command Console", data, scroll_column(rows))
+    window_box("Command Console", data, scroll_column(data, rows))
 }
 
 fn tuner_view(data: &PanelData) -> View {
@@ -1006,7 +1038,7 @@ fn tuner_view(data: &PanelData) -> View {
         let row = Row { key, label, kind, disabled: Disabled::None };
         rows.push(setting_row_view(data, &row));
     }
-    window_box("Graphics Tuner", data, scroll_column(rows))
+    window_box("Graphics Tuner", data, scroll_column(data, rows))
 }
 
 fn warp_view(data: &PanelData, region_idx: usize, map_idx: usize, room_idx: usize, point_idx: usize, layer: i32, internal: bool) -> View {
@@ -1074,7 +1106,7 @@ fn warp_view(data: &PanelData, region_idx: usize, map_idx: usize, room_idx: usiz
         ]),
     );
     rows.push(row_button("Warp".into(), "".into(), false, &data.pending, PanelAction::WarpGo));
-    window_box("Warp", data, scroll_column(rows))
+    window_box("Warp", data, scroll_column(data, rows))
 }
 
 fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> View {
@@ -1124,7 +1156,7 @@ fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> V
         }
     }
     rows.push(row_button("Clear Port".into(), "".into(), false, &data.pending, PanelAction::BindClearPort(port)));
-    window_box("Controller Config", data, scroll_column(rows))
+    window_box("Controller Config", data, scroll_column(data, rows))
 }
 
 fn achievements_view(data: &PanelData) -> View {
@@ -1158,7 +1190,7 @@ fn achievements_view(data: &PanelData) -> View {
             }
         }
     }
-    window_box("Achievements", data, scroll_column(rows))
+    window_box("Achievements", data, scroll_column(data, rows))
 }
 
 fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> View {
@@ -1173,10 +1205,11 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
             .child(Text(name.to_string()).font_family("Fira Sans Condensed").size(17.sp()).color(if i == tab { BLACK } else { TEXT }).single_line()),
         );
     }
-    let mut rows = vec![Row(Modifier::new().gap(8.dp())).child(tab_row)];
+    let tab_row_view = Row(Modifier::new().gap(8.dp())).child(tab_row);
+    let mut rows = vec![];
     if snap.is_none() || snap.and_then(|s| s.get("available")).and_then(|v| v.as_bool()) != Some(true) {
         rows.push(section_title("No save data loaded."));
-        return window_box("Editor", data, scroll_column(rows));
+        return tabbed_box("Editor", data, tab_row_view.clone(), rows);
     }
     let snap = snap.unwrap();
     if let Some(pick_key) = picking {
@@ -1288,7 +1321,7 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
                 rows.push(row_button(name.clone(), if *owned { "Owned" } else { "" }.into(), false, &data.pending, PanelAction::EditorToggleGroup(group.to_string(), bridge_index, !owned)));
             }
         }
-        return window_box("Editor", data, scroll_column(rows));
+        return tabbed_box("Editor", data, tab_row_view.clone(), rows);
     }
     let num_row = |rows: &mut Vec<View>, data: &PanelData, label: &str, key: &str, value: i64, min: i64, max: i64| {
         rows.push(
@@ -1435,7 +1468,7 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
             rows.push(row_button("Sound".into(), sounds.get(geti("soundMode") as usize).copied().unwrap_or("?").into(), false, &data.pending, PanelAction::EditorSetNumber("soundMode".into(), (geti("soundMode") + 1) % 3)));
         }
     }
-    window_box("Editor", data, scroll_column(rows))
+    tabbed_box("Editor", data, tab_row_view, rows)
 }
 
 pub fn panel_view(data: &PanelData) -> View {
