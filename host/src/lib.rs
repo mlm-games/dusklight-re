@@ -111,6 +111,7 @@ struct Host {
     save_export_rx: Option<std::sync::mpsc::Receiver<bool>>,
     panel_data: gameui::PanelData,
     pending_settings: Vec<(String, serde_json::Value)>,
+    display_scale: f32,
     prelaunch_modal_key: String,
     editor: Option<touch::EditorState>,
     screen_size: Arc<std::sync::atomic::AtomicU64>,
@@ -196,6 +197,7 @@ impl Host {
             save_export_rx: None,
             panel_data: gameui::PanelData::default(),
             pending_settings: Vec::new(),
+            display_scale: 0.0,
             prelaunch_modal_key: String::new(),
             editor: None,
             screen_size: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -232,6 +234,10 @@ impl Host {
     }
 
     fn advance(&mut self, sched: &mut Scheduler) {
+        if (sched.scale - self.display_scale).abs() > 0.001 {
+            self.display_scale = sched.scale;
+            set_env("DUSK_HOST_DISPLAY_SCALE", &sched.scale.to_string());
+        }
         if self.core_initialized && self.core.finished() {
             self.core.shutdown();
             repame_shell::Quit::default().request();
