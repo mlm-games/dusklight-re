@@ -827,10 +827,30 @@ fn glyph_button(
     .child(icon(&glyph.to_string(), 26.0).color(Color(248, 244, 232, 230)))
 }
 
-pub fn touch_overlay(state: &State, ctx: &RenderContext) -> View {
-    let snap = state.touch_snap.get();
+pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -> View {
+    let mut snap = state.touch_snap.get();
     if !snap.visible {
         return ZStack(Modifier::new().fill_max_size()).child(vec![]);
+    }
+    if snap.doc_w > 1.0 && snap.doc_h > 1.0 {
+        let sx = dp_w / snap.doc_w;
+        let sy = dp_h / snap.doc_h;
+        snap.stick_cx *= sx;
+        snap.stick_cy *= sy;
+        snap.knob_cx *= sx;
+        snap.knob_cy *= sy;
+        snap.stick_radius *= sx;
+        snap.knob_radius *= sx;
+        let mut scale_rect = |rect: &mut crate::touch::TouchRect| {
+            rect.l *= sx;
+            rect.t *= sy;
+            rect.w *= sx;
+            rect.h *= sy;
+        };
+        for rect in snap.ctrl_rect.iter_mut() {
+            scale_rect(rect);
+        }
+        scale_rect(&mut snap.action_bar_rect);
     }
     let mut children = vec![];
     if snap.stick_active {

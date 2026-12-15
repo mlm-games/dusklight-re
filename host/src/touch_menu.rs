@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use repose_core::Vec2;
-use repose_core::input::PointerEventKind;
+use repose_core::input::{PointerButton, PointerEventKind};
 
 const FINGER_COUNT: usize = 3;
 const MOVE_THRESHOLD: f32 = 12.0;
@@ -60,6 +60,60 @@ impl TouchMenuTap {
             _ => {}
         }
         false
+    }
+
+    pub fn sync_points(
+        &mut self,
+        points: &[(u64, f32, f32)],
+        scale: f32,
+        now: Instant,
+    ) -> bool {
+        let current: std::collections::HashMap<u64, Vec2> = points
+            .iter()
+            .map(|&(id, x, y)| (id, Vec2 { x, y }))
+            .collect();
+        let mut fired = false;
+        let downs: Vec<u64> = current
+            .keys()
+            .filter(|id| !self.starts.contains_key(id))
+            .copied()
+            .collect();
+        for id in downs {
+            let position = current[&id];
+            fired |= self.event(
+                id,
+                PointerEventKind::Down(PointerButton::Primary),
+                position,
+                scale,
+                now,
+            );
+        }
+        let moves: Vec<u64> = current
+            .keys()
+            .filter(|id| self.starts.contains_key(id))
+            .copied()
+            .collect();
+        for id in moves {
+            let position = current[&id];
+            fired |= self.event(id, PointerEventKind::Move, position, scale, now);
+        }
+        let ups: Vec<u64> = self
+            .starts
+            .keys()
+            .filter(|id| !current.contains_key(id))
+            .copied()
+            .collect();
+        for id in ups {
+            let position = self.starts.get(&id).copied().unwrap_or(Vec2 { x: 0.0, y: 0.0 });
+            fired |= self.event(
+                id,
+                PointerEventKind::Up(PointerButton::Primary),
+                position,
+                scale,
+                now,
+            );
+        }
+        fired
     }
 
     pub fn single_tap_start(&self, id: u64, position: Vec2, scale: f32) -> Option<Vec2> {

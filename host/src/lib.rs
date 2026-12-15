@@ -257,6 +257,20 @@ impl Host {
             sched.size.1 as f32 / sched.scale,
             sched.scale,
         );
+        if !self.prelaunch
+            && self.editor.is_none()
+            && self.panel_data.panel.is_none()
+            && self.panel_data.modal.is_none()
+        {
+            let points = sched.touch_points.clone();
+            if self
+                .touch_menu
+                .borrow_mut()
+                .sync_points(&points, sched.scale, Instant::now())
+            {
+                self.act(ui::Action::Menu);
+            }
+        }
         self.poll_disc_pick();
         self.poll_file_picks();
         self.process_panel_action();
@@ -2127,7 +2141,12 @@ impl Host {
                     sched.size.1 as f32 / scale,
                 ));
             } else {
-                children.push(ui::touch_overlay(&self.ui_state, ctx));
+                children.push(ui::touch_overlay(
+                    &self.ui_state,
+                    ctx,
+                    sched.size.0 as f32 / scale,
+                    sched.size.1 as f32 / scale,
+                ));
                 if !self.panel_data.toasts.is_empty()
                     && self.panel_data.panel.is_none()
                     && self.panel_data.modal.is_none()
@@ -2164,17 +2183,6 @@ impl Host {
                 return;
             }
             if !prelaunch {
-                if panel_state.borrow().is_empty()
-                    && tracker.borrow_mut().event(
-                        event.id.0,
-                        event.event,
-                        event.window_position,
-                        scale,
-                        Instant::now(),
-                    )
-                {
-                    pending.set(pending.get() + 1);
-                }
                 let dp = glam::Vec2::new(
                     event.window_position.x / scale.max(1e-6),
                     event.window_position.y / scale.max(1e-6),

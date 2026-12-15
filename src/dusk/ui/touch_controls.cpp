@@ -1139,6 +1139,10 @@ void TouchControls::fill_snapshot(TouchSnapshot& out) const {
     out.visible = visible() && enabled && !mWasSuppressed;
     out.stick_radius = kStickRadiusDp;
     out.knob_radius = kStickKnobRadiusDp;
+    const auto docSize =
+        touch_document_size_dp(mDocument != nullptr ? mDocument->GetContext() : nullptr);
+    out.doc_w = docSize.w;
+    out.doc_h = docSize.h;
     out.stick_cstick = stick_output_mode() == StickOutput::CStick;
     const float dpScale = touch_dp_scale(mDocument != nullptr ? mDocument->GetContext() : nullptr);
     if (mMoveTouch.active && dpScale > 0.f) {

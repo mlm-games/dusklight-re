@@ -31,6 +31,8 @@ struct TouchSnapshot {
     float oil[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
     char count[2][16] = {};
     uint64_t icon_rev[4] = {};
+    float doc_w = 0.0f;
+    float doc_h = 0.0f;
 };
 
 struct TouchLayoutEntry {

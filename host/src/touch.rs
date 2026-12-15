@@ -29,6 +29,8 @@ pub struct TouchSnapshot {
     pub oil: [f32; 4],
     pub count: [[u8; 16]; 2],
     pub icon_rev: [u64; 4],
+    pub doc_w: f32,
+    pub doc_h: f32,
 }
 
 impl Default for TouchSnapshot {
@@ -53,6 +55,8 @@ impl Default for TouchSnapshot {
             oil: [-1.0; 4],
             count: [[0; 16]; 2],
             icon_rev: [0; 4],
+            doc_w: 0.0,
+            doc_h: 0.0,
         }
     }
 }
