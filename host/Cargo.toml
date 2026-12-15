@@ -38,7 +38,7 @@ repose-platform = { version = "0.38", features = ["gamepad"] }
 repose-text = "0.38"
 repose-ui = "0.38"
 wgpu = "30"
-recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "60fc918fb5e6812984e69d19ff70422a4444e83e", optional = true }
+recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "a94c157895b2c87042571d3aca11b2648ca67317", optional = true }
 anyhow = "1"
 log = "0.4"
 web-time = "1"

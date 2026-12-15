@@ -49,6 +49,7 @@ private:
         clock::time_point startTime{};
         bool active = false;
         bool longPressFired = false;
+        bool sampled = false;
     };
     struct LayoutState {
         std::optional<ControlRect> visualRect;
@@ -120,6 +121,7 @@ private:
     LayoutState mActionBarLayout;
     Insets mSafeInsets;
     u16 mButtonMask = 0;
+    u16 mTapMask = 0;
     bool mLPressed = false;
     bool mLLatched = false;
     bool mManualLLatched = false;

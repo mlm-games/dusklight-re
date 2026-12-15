@@ -699,6 +699,7 @@ void TouchControls::clear_control_input() noexcept {
     }
     mQueuedActions.reset();
     mButtonMask = 0;
+    mTapMask = 0;
     mWantsVirtualPad = false;
     PADClearVirtualStatus(kPort);
     for (const auto& control : kControls) {
@@ -776,13 +777,17 @@ void TouchControls::sync_virtual_input() noexcept {
 
     PADStatus status{};
     status.err = PAD_ERR_NONE;
-    status.button = mButtonMask;
+    status.button = mButtonMask | mTapMask;
+    mTapMask = 0;
+    for (auto& touch : mControlTouches) {
+        touch.sampled = touch.active;
+    }
 
-    if (mLPressed || mLLatched || mManualLLatched) {
+    if (mLPressed || mLLatched || mManualLLatched || (status.button & PAD_TRIGGER_L)) {
         status.button |= PAD_TRIGGER_L;
         status.triggerLeft = kTriggerAnalog;
     }
-    if (mRTriggerHeld) {
+    if (mRTriggerHeld || (status.button & PAD_TRIGGER_R)) {
         status.button |= PAD_TRIGGER_R;
         status.triggerRight = kTriggerAnalog;
     }
@@ -1238,6 +1243,14 @@ bool TouchControls::release_control_touch(SDL_FingerID id, bool cancelled) noexc
 
         const auto control = static_cast<Control>(i);
         const bool shouldFireTapAction = !cancelled && !touch.longPressFired;
+        if (shouldFireTapAction && !touch.sampled) {
+            mTapMask |= kControls[i].padButton;
+            if (control == Control::L && mLPressed) {
+                mTapMask |= PAD_TRIGGER_L;
+            } else if (control == Control::R && mRTriggerHeld) {
+                mTapMask |= PAD_TRIGGER_R;
+            }
+        }
         touch = {};
         set_control_pressed(control, false);
         if (shouldFireTapAction) {

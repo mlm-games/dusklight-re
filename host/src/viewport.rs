@@ -29,7 +29,7 @@ fn vertex_main(@builtin(vertex_index) index: u32) -> VertexOut {
 
 @fragment
 fn fragment_main(input: VertexOut) -> @location(0) vec4<f32> {
-    return textureSample(frame_texture, frame_sampler, input.uv);
+    return vec4<f32>(textureSample(frame_texture, frame_sampler, input.uv).rgb, 1.0);
 }
 ";
 
@@ -235,9 +235,14 @@ impl Present {
         }
     }
 
-    fn present_efb(&mut self, device: &wgpu::Device, texture: wgpu::Texture, width: u32, height: u32) {
+    fn present_efb(&mut self, device: &wgpu::Device, texture: wgpu::Texture) {
         if self.efb_texture.as_ref() != Some(&texture) {
-            let view = texture.create_view(&Default::default());
+            self.efb_width = texture.width();
+            self.efb_height = texture.height();
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.texture_format),
+                ..Default::default()
+            });
             self.efb_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("dusk efb bind group"),
                 layout: &self.layout,
@@ -254,8 +259,6 @@ impl Present {
             }));
             self.efb_texture = Some(texture);
         }
-        self.efb_width = width;
-        self.efb_height = height;
     }
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
@@ -322,6 +325,7 @@ impl WgpuCallback for GameViewport {
         );
         #[cfg(feature = "recko-shared")]
         {
+            recko_gxapi::recko_gx_set_output_size(screen.size_in_pixels[0], screen.size_in_pixels[1]);
             recko_gxapi::recko_gx_set_external_device(device.clone(), queue.clone());
         }
         if resources.get::<Present>().is_none() {
@@ -333,11 +337,8 @@ impl WgpuCallback for GameViewport {
         }
         let present = resources.get_mut::<Present>().unwrap();
         #[cfg(feature = "recko-shared")]
-        if let Some((texture, w, h)) = recko_gxapi::recko_gx_efb_texture()
-            && w > 0
-            && h > 0
-        {
-            present.present_efb(device, texture, w, h);
+        if let Some(texture) = recko_gxapi::recko_gx_display_texture() {
+            present.present_efb(device, texture);
             return Vec::new();
         }
         present.efb_texture = None;

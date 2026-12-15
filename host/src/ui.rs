@@ -669,7 +669,7 @@ fn face_button(
     } else {
         Color(248, 244, 232, 230)
     };
-    let letter_size = if has_icon { 12.0 } else { font_size };
+    let letter_size = if has_icon { 13.0 } else { font_size };
     let mut letter_box = if has_icon {
         Box(Modifier::new()
             .absolute()
@@ -689,6 +689,7 @@ fn face_button(
     letter_box = letter_box.child(
         Text(label.to_string())
             .font_family("Fira Sans Condensed")
+            .font_weight(FontWeight::BOLD)
             .size(letter_size.sp())
             .color(letter_color)
             .single_line(),
@@ -740,7 +741,8 @@ fn face_button(
                 .child(
                     Text(text)
                         .font_family("Fira Sans Condensed")
-                        .size(10.sp())
+                        .font_weight(FontWeight::BOLD)
+                        .size(12.sp())
                         .color(Color(255, 255, 255, 235))
                         .single_line(),
                 ),
@@ -797,6 +799,7 @@ fn pill_button(
     .child(
         Text(label.to_string())
             .font_family("Fira Sans Condensed")
+            .font_weight(FontWeight::BOLD)
             .size(font_size.sp())
             .color(Color(248, 244, 232, 230))
             .single_line(),
@@ -822,9 +825,10 @@ fn glyph_button(
         .width(rect.w.dp())
         .height(rect.h.dp())
         .clip_rounded(if in_bar { 0.dp() } else { 23.dp() })
+        .alpha(if pressed { 1.0 } else { 0.55 })
         .background(bg)
         .content_alignment(Alignment::Center))
-    .child(icon(&glyph.to_string(), 26.0).color(Color(248, 244, 232, 230)))
+    .child(icon(&glyph.to_string(), 24.0).color(Color(248, 244, 232, 230)))
 }
 
 pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -> View {
@@ -841,7 +845,7 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
         snap.knob_cy *= sy;
         snap.stick_radius *= sx;
         snap.knob_radius *= sx;
-        let mut scale_rect = |rect: &mut crate::touch::TouchRect| {
+        let scale_rect = |rect: &mut crate::touch::TouchRect| {
             rect.l *= sx;
             rect.t *= sy;
             rect.w *= sx;
@@ -906,8 +910,8 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
         let pressed_idx = [8usize, 7, 10, 9];
         for (i, glyph) in glyphs.iter().enumerate() {
             let seg = crate::touch::TouchRect {
-                l: rect.l + seg_w * i as f32,
-                t: rect.t,
+                l: seg_w * i as f32,
+                t: 0.0,
                 w: seg_w,
                 h: rect.h,
             };
@@ -922,8 +926,8 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
                     Box(Modifier::new()
                         .absolute()
                         .inset(
-                            Some((rect.l + seg_w * (i as f32 + 1.0) - 0.5).dp()),
-                            Some((rect.t + (rect.h - 24.0) * 0.5).dp()),
+                            Some((seg_w * (i as f32 + 1.0) - 0.5).dp()),
+                            Some(((rect.h - 24.0) * 0.5).dp()),
                             None,
                             None,
                         )
@@ -933,15 +937,20 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
                 );
             }
         }
+        let radii = if rect.t + rect.h >= dp_h - 0.5 {
+            [23.dp(), 23.dp(), 0.dp(), 0.dp()]
+        } else {
+            [23.dp(); 4]
+        };
         children.push(
             Box(Modifier::new()
                 .absolute()
                 .inset(Some(rect.l.dp()), Some(rect.t.dp()), None, None)
                 .width(rect.w.dp())
                 .height(rect.h.dp())
-                .clip_rounded(23.dp())
+                .clip_rounded_radii(radii)
                 .background(Color(22, 24, 28, 122))
-                .border(1.dp(), Color(255, 255, 255, 56), 23.dp()))
+                .border_radii(1.dp(), Color(255, 255, 255, 56), radii))
             .child(ZStack(Modifier::new().fill_max_size()).child(bar_children)),
         );
     }
@@ -962,7 +971,7 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
             Color(22, 24, 28, 122),
             Color(57, 116, 133, 189),
             Color(128, 222, 234, 184),
-            28.0,
+            22.0,
         ));
     }
     if snap.ctrl_visible[CTRL_R] {
@@ -974,14 +983,10 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
             Color(22, 24, 28, 122),
             Color(63, 78, 90, 173),
             Color(255, 255, 255, 122),
-            28.0,
+            22.0,
         ));
     }
     if snap.ctrl_visible[CTRL_Z] {
-        let mut z_rect = snap.ctrl_rect[CTRL_Z];
-        if snap.ctrl_pressed[CTRL_Z] {
-            z_rect = scaled_rect(z_rect, 0.94);
-        }
         children.push(face_button(
             state,
             ctx,
@@ -992,15 +997,14 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
             Color(118, 79, 158, 148),
             Color(139, 91, 187, 209),
             23.0,
-            28.0,
+            22.0,
         ));
-        let _ = z_rect;
     }
     let faces = [
         (CTRL_A, "A", None, Color(34, 112, 123, 158), 37.0, 31.0),
-        (CTRL_B, "B", Some(0), Color(161, 61, 66, 148), 29.0, 28.0),
-        (CTRL_X, "X", Some(1), Color(83, 115, 151, 143), 29.0, 28.0),
-        (CTRL_Y, "Y", Some(2), Color(113, 91, 150, 138), 29.0, 28.0),
+        (CTRL_B, "B", Some(0), Color(161, 61, 66, 148), 29.0, 24.0),
+        (CTRL_X, "X", Some(1), Color(83, 115, 151, 143), 29.0, 24.0),
+        (CTRL_Y, "Y", Some(2), Color(113, 91, 150, 138), 29.0, 24.0),
     ];
     for (index, label, which, bg, radius, font) in faces {
         if !snap.ctrl_visible[index] {

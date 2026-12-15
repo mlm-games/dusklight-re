@@ -6,6 +6,7 @@
 #include <aurora/lib/window.hpp>
 #include "../../extern/aurora/lib/rmlui.hpp"
 #include "../../extern/aurora/lib/device.hpp"
+#include "../../extern/aurora/lib/dolphin/vi/vi_internal.hpp"
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -82,6 +83,7 @@ struct ReckoMem1Info {
 extern "C" {
 typedef ReckoMem1Info (*ReckoMem1Provider)();
 void recko_gx_set_mem1_provider(ReckoMem1Provider provider);
+void recko_gx_present(uint32_t width, uint32_t height);
 int recko_gx_readback_rgba8(uint8_t* dst, uint32_t capacity, uint32_t* width, uint32_t* height);
 }
 
@@ -151,7 +153,6 @@ std::vector<uint8_t> g_frame;
 std::mutex g_frameMutex;
 uint32_t g_frameWidth = 0;
 uint32_t g_frameHeight = 0;
-PADStatus g_pad{};
 std::mutex g_touchMutex;
 std::deque<SDL_Event> g_touchQueue;
 std::mutex g_touchSnapshotMutex;
@@ -2198,7 +2199,7 @@ void pace_frame() {
     // does not add to its own period, and so the cadence cannot drift.
     const int64_t planned = g_nextFrameTicks.load(std::memory_order_relaxed);
     const int64_t now = now_ticks();
-    const int64_t next = planned == 0 ? now + intervalNs : planned + intervalNs;
+    const int64_t next = planned == 0 ? now + intervalNs : std::max(now, planned + intervalNs);
     if (now < next) {
         std::this_thread::sleep_for(std::chrono::nanoseconds(next - now));
     }
@@ -2536,6 +2537,10 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
 #endif
     aurora_set_frame_callback([] {
         dusk_apply_disc_result();
+#ifdef DUSK_RECKO_GX
+        const auto [width, height] = aurora::vi::configured_fb_size();
+        recko_gx_present(width, height);
+#endif
 #ifdef DUSK_RECKO_HOST_LINKED
         return;
 #endif
@@ -2565,19 +2570,19 @@ extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
 }
 
 extern "C" void dusk_core_tick(const DuskHostInput* input, double) {
-    if (input == nullptr) {
-        g_pad = {};
+    if (input == nullptr || !input->focused) {
+        aurora::device::set_host_pad(nullptr);
     } else {
-        g_pad.button = map_buttons(input->buttons);
-        g_pad.stickX = input->stick_x;
-        g_pad.stickY = input->stick_y;
-        g_pad.substickX = input->cstick_x;
-        g_pad.substickY = input->cstick_y;
-        g_pad.triggerLeft = input->trigger_l;
-        g_pad.triggerRight = input->trigger_r;
-        g_pad.err = input->focused != 0 ? 0 : PAD_ERR_NO_CONTROLLER;
+        PADStatus pad{};
+        pad.button = map_buttons(input->buttons);
+        pad.stickX = input->stick_x;
+        pad.stickY = input->stick_y;
+        pad.substickX = input->cstick_x;
+        pad.substickY = input->cstick_y;
+        pad.triggerLeft = input->trigger_l;
+        pad.triggerRight = input->trigger_r;
+        aurora::device::set_host_pad(&pad);
     }
-    PADSetVirtualStatus(0, &g_pad);
     inject_keys(input);
 }
 

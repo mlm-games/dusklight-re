@@ -96,6 +96,10 @@ std::vector<PendingDrop> sPendingDrops;
 // notifications for gamepads that we sent a connected notification for.
 absl::flat_hash_set<SDL_JoystickID> sConnectedGamepads;
 
+bool hosted_core_hidden() noexcept {
+    return std::getenv("DUSK_CORE_HIDDEN") != nullptr || std::getenv("DUSK_HOST_HIDDEN") != nullptr;
+}
+
 }  // namespace
 
 bool initialize() noexcept {
@@ -295,7 +299,7 @@ void handle_event(const SDL_Event& event) noexcept {
         sConsoleShortcutHeld = false;
         return;
     }
-    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SLASH &&
+    if (!hosted_core_hidden() && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SLASH &&
         getSettings().backend.enableAdvancedSettings)
     {
         auto* console = static_cast<CommandConsole*>(find_document(DocumentScope::CommandConsole));
@@ -655,6 +659,9 @@ NavCommand map_nav_event(const Rml::Event& event) noexcept {
     case Rml::Input::KeyIdentifier::KI_NUMPADENTER:
         return NavCommand::Confirm;
     case Rml::Input::KeyIdentifier::KI_F1:
+        if (hosted_core_hidden()) {
+            return NavCommand::None;
+        }
         return event.GetParameter<int>("shift_key", 0) ? NavCommand::None : NavCommand::Menu;
     case Rml::Input::KeyIdentifier::KI_NEXT:
         return NavCommand::Next;

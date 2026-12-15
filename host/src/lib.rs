@@ -67,6 +67,12 @@ fn sdl_button(button: GamepadButton) -> i32 {
 
 
 
+struct TouchEvent {
+    id: u64,
+    kind: PointerEventKind,
+    position: repose_core::Vec2,
+}
+
 struct Host {
     core: Box<dyn Core>,
     pointer: Option<(f32, f32)>,
@@ -101,10 +107,9 @@ struct Host {
     injected_axes: std::collections::HashMap<GamepadAxis, f32>,
     pending_axis: i8,
     touch_menu_pending: Rc<Cell<usize>>,
-    staging: Rc<RefCell<repame_shell::Staging>>,
+    touches: Rc<RefCell<Vec<TouchEvent>>>,
     motion: repame_shell::MotionPoller,
     touch_positions: std::collections::HashMap<u64, (f32, f32)>,
-    stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
     disc_pick_rx: Option<std::sync::mpsc::Receiver<Result<disc::DiscMsg, String>>>,
     file_pick_rx: Option<(std::sync::mpsc::Receiver<Option<std::path::PathBuf>>, FilePickKind)>,
@@ -187,10 +192,9 @@ impl Host {
             injected_axes: std::collections::HashMap::new(),
             pending_axis: 0,
             touch_menu_pending: Rc::default(),
-            staging: repame_shell::Staging::shared(),
+            touches: Rc::default(),
             motion: repame_shell::MotionPoller::new(),
             touch_positions: std::collections::HashMap::new(),
-            stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
             disc_pick_rx: None,
             file_pick_rx: None,
@@ -253,16 +257,9 @@ impl Host {
             self.core.init(self.pending_size.0, self.pending_size.1);
             self.core_initialized = true;
         }
-        self.stage_ratio = (
-            sched.scale.max(1e-6) / sched.size.0.max(1) as f32,
-            sched.scale.max(1e-6) / sched.size.1.max(1) as f32,
-        );
+        let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.read_touch_fifo(sched);
-        self.drain_staged_touches(
-            sched.size.0 as f32 / sched.scale,
-            sched.size.1 as f32 / sched.scale,
-            sched.scale,
-        );
+        self.drain_touches(sched, sched.window_focused || force_focus);
         if !self.prelaunch
             && self.editor.is_none()
             && self.panel_data.panel.is_none()
@@ -313,7 +310,6 @@ impl Host {
             }
         }
         self.ui_state.focused.set(sched.window_focused);
-        let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
         input::apply_injected_pad(&mut self.input, &self.injected_pad);
         self.update_nav(sched);
@@ -397,44 +393,45 @@ impl Host {
         }
     }
 
-    /// Convert the shell's staged contacts into core touch phases. `touch_contacts`
-    /// consumes the press edges once per frame; `take_touch_released` yields the
-    /// lifted ids, which no longer have a staged position, so the last known
-    /// normalized position is kept for the release.
-    fn drain_staged_touches(&mut self, dp_w: f32, dp_h: f32, scale: f32) {
-        let (contacts, released) = {
-            let mut staging = self.staging.borrow_mut();
-            let contacts = staging.touch_contacts();
-            let released = staging.take_touch_released();
-            (contacts, released)
-        };
-        if self.editor.is_some() {
-            let simplified: Vec<(u64, bool, f32, f32)> = contacts
-                .iter()
-                .map(|c| (c.id, c.just_pressed, c.pos.x, c.pos.y))
-                .collect();
-            self.drain_editor_touches(&simplified, &released, dp_w, dp_h, scale);
-            return;
-        }
-        if self.prelaunch {
-            return;
-        }
-        if self.panel_data.panel.is_some()
+    fn drain_touches(&mut self, sched: &Scheduler, focused: bool) {
+        let blocked = !focused || self.paused.get() || self.prelaunch || !self.core_initialized
+            || self.editor.is_some()
+            || self.panel_data.panel.is_some()
             || self.panel_data.menu_open
-            || self.panel_data.modal.is_some()
-        {
-            return;
+            || self.panel_data.modal.is_some();
+        if blocked {
+            for (id, (x, y)) in self.touch_positions.drain() {
+                self.core.touch(id, 3, x, y);
+            }
         }
-        for contact in &contacts {
-            let x = contact.pos.x * self.stage_ratio.0;
-            let y = contact.pos.y * self.stage_ratio.1;
-            let phase = if contact.just_pressed { 0 } else { 1 };
-            self.touch_positions.insert(contact.id, (x, y));
-            self.core.touch(contact.id, phase, x, y);
-        }
-        for id in released {
-            if let Some((x, y)) = self.touch_positions.remove(&id) {
-                self.core.touch(id, 2, x, y);
+        let width = sched.size.0.max(1) as f32;
+        let height = sched.size.1.max(1) as f32;
+        let scale = sched.scale.max(1e-6);
+        let touches = self.touches.clone();
+        for TouchEvent { id, kind, position } in touches.borrow_mut().drain(..) {
+            if self.editor.is_some() && focused {
+                let down = matches!(kind, PointerEventKind::Down(_));
+                let release = matches!(kind, PointerEventKind::Up(_) | PointerEventKind::Cancel);
+                let contact = [(id, down, position.x, position.y)];
+                self.drain_editor_touches(
+                    if release { &[] } else { &contact },
+                    if release { std::slice::from_ref(&id) } else { &[] },
+                    width / scale, height / scale, scale,
+                );
+            } else if !blocked {
+                let x = position.x / width;
+                let y = position.y / height;
+                let phase = match kind {
+                    PointerEventKind::Down(_) => 0,
+                    PointerEventKind::Move if self.touch_positions.contains_key(&id) => 1,
+                    PointerEventKind::Up(_) if self.touch_positions.remove(&id).is_some() => 2,
+                    PointerEventKind::Cancel if self.touch_positions.remove(&id).is_some() => 3,
+                    _ => continue,
+                };
+                if phase < 2 {
+                    self.touch_positions.insert(id, (x, y));
+                }
+                self.core.touch(id, phase, x, y);
             }
         }
     }
@@ -648,22 +645,13 @@ impl Host {
                 "c" => PointerEventKind::Cancel,
                 _ => continue,
             };
-            if !self.prelaunch {
-                let dp = glam::Vec2::new(x * sched.scale, y * sched.scale);
-                let mut staging = self.staging.borrow_mut();
-                match event {
-                    PointerEventKind::Down(_) => staging.touch_down(id, dp),
-                    PointerEventKind::Move => staging.touch_move(id, dp),
-                    PointerEventKind::Up(_) | PointerEventKind::Cancel => {
-                        staging.touch_up(id);
-                    }
-                    _ => {}
-                }
-                continue;
-            }
             let x = x * sched.size.0 as f32;
             let y = y * sched.size.1 as f32;
             let position = repose_core::Vec2 { x, y };
+            if !self.prelaunch {
+                self.touches.borrow_mut().push(TouchEvent { id, kind: event, position });
+                continue;
+            }
             let mut tracker = self.touch_menu.borrow_mut();
             let hit = |point: repose_core::Vec2| {
                 self.ui_state.button_hit(repose_core::Vec2 {
@@ -2190,7 +2178,7 @@ impl Host {
         };
         let tracker = self.touch_menu.clone();
         let pending = self.touch_menu_pending.clone();
-        let staging = self.staging.clone();
+        let touches = self.touches.clone();
         let panel_state = self.ui_state.panel.clone();
         let prelaunch = self.prelaunch;
         let scale = sched.scale;
@@ -2199,19 +2187,11 @@ impl Host {
                 return;
             }
             if !prelaunch {
-                let dp = glam::Vec2::new(
-                    event.window_position.x / scale.max(1e-6),
-                    event.window_position.y / scale.max(1e-6),
-                );
-                let mut staged = staging.borrow_mut();
-                match event.event {
-                    PointerEventKind::Down(_) => staged.touch_down(event.id.0, dp),
-                    PointerEventKind::Move => staged.touch_move(event.id.0, dp),
-                    PointerEventKind::Up(_) | PointerEventKind::Cancel => {
-                        staged.touch_up(event.id.0);
-                    }
-                    _ => {}
-                }
+                touches.borrow_mut().push(TouchEvent {
+                    id: event.id.0,
+                    kind: event.event,
+                    position: event.window_position,
+                });
                 repose_core::request_frame();
                 return;
             }

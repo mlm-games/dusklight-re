@@ -30,6 +30,7 @@ bool s_previousTimeStopped = false;
 constexpr game_clock::duration kSimPeriodDuration =
     std::chrono::duration_cast<game_clock::duration>(std::chrono::duration<float>(kSimPeriod));
 constexpr native_clock::duration kAbnormalGapResetThreshold = std::chrono::milliseconds(250);
+constexpr int kMaxRecoveryTicks = 16;
 constexpr int kMaxSimTicksPerFrame = static_cast<int>(aurora::time::kMaximumTimeScale) * 4;
 
 float ui_dt() {
@@ -116,10 +117,14 @@ const FrameTiming& advance_impl() {
     }
 
     const auto simulationTarget = interpolating ? gameNow - kSimPeriodDuration : gameNow;
-    if (timeStopped || abnormalGap) {
+    if (timeStopped) {
         s_currentSnapshotTime = simulationTarget;
         out.numSimTicks = 0;
         return out;
+    }
+    if (abnormalGap) {
+        const auto budget = std::min(gameFrameGap, kSimPeriodDuration * kMaxRecoveryTicks);
+        s_currentSnapshotTime = std::max(s_currentSnapshotTime, simulationTarget - budget);
     }
 
     int numSimTicks = 0;
