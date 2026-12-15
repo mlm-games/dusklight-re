@@ -77,6 +77,9 @@ pub struct State {
     pub panel: Rc<RefCell<String>>,
     pub render_scale: Rc<Cell<u8>>,
     pub aspect: Rc<Cell<u8>>,
+    pub touch_buttons: Rc<Cell<u16>>,
+    pub stick: Rc<Cell<[f32; 2]>>,
+    pub stick_active: Rc<Cell<bool>>,
     button_bounds: Rc<Cell<[Option<Rect>; LAUNCHER_ACTIONS.len()]>>,
 }
 
@@ -605,6 +608,96 @@ pub fn view(
             )))
             .child(Box(Modifier::new().fill_max_size())),
         );
+    }
+    ZStack(Modifier::new().fill_max_size()).child(children)
+}
+
+pub struct OverlayLayout {
+    pub stick_center: Vec2,
+    pub stick_radius: f32,
+    pub buttons: [(u32, Vec2, f32); 8],
+}
+
+pub fn overlay_layout(dp_w: f32, dp_h: f32) -> OverlayLayout {
+    use crate::abi;
+    let stick_center = Vec2 { x: 104.0, y: dp_h - 104.0 };
+    let pad = Vec2 { x: dp_w - 104.0, y: dp_h - 104.0 };
+    OverlayLayout {
+        stick_center,
+        stick_radius: 58.0,
+        buttons: [
+            (abi::BUTTON_A, pad, 34.0),
+            (abi::BUTTON_B, Vec2 { x: pad.x - 58.0, y: pad.y + 36.0 }, 24.0),
+            (abi::BUTTON_X, Vec2 { x: pad.x + 58.0, y: pad.y - 6.0 }, 24.0),
+            (abi::BUTTON_Y, Vec2 { x: pad.x - 6.0, y: pad.y - 56.0 }, 24.0),
+            (abi::BUTTON_L, Vec2 { x: 84.0, y: 48.0 }, 30.0),
+            (abi::BUTTON_R, Vec2 { x: dp_w - 84.0, y: 48.0 }, 30.0),
+            (abi::BUTTON_Z, Vec2 { x: dp_w - 196.0, y: dp_h - 196.0 }, 24.0),
+            (abi::BUTTON_START, Vec2 { x: dp_w / 2.0, y: 40.0 }, 22.0),
+        ],
+    }
+}
+
+fn overlay_circle(center: Vec2, r: f32, label: &str, pressed: bool, font_size: f32) -> View {
+    Box(Modifier::new()
+        .absolute()
+        .inset(Some((center.x - r).dp()), Some((center.y - r).dp()), None, None)
+        .width((r * 2.0).dp())
+        .height((r * 2.0).dp())
+        .clip_rounded(r.dp())
+        .background(if pressed {
+            Color(254, 230, 133, 190)
+        } else {
+            Color(0, 0, 0, 80)
+        })
+        .border(2.dp(), Color(255, 255, 255, 90), r.dp())
+        .content_alignment(Alignment::Center))
+    .child(
+        Text(label.to_string())
+            .font_family("Fira Sans Condensed")
+            .size(font_size.sp())
+            .color(if pressed { Color(0, 0, 0, 255) } else { WHITE })
+            .single_line(),
+    )
+}
+
+pub fn touch_overlay(state: &State, dp_w: f32, dp_h: f32) -> View {
+    use crate::abi;
+    let layout = overlay_layout(dp_w, dp_h);
+    let pressed_bits = state.touch_buttons.get() as u32;
+    let stick = state.stick.get();
+    let mut children = vec![overlay_circle(
+        layout.stick_center,
+        layout.stick_radius,
+        "",
+        false,
+        20.0,
+    )];
+    let knob = Vec2 {
+        x: layout.stick_center.x + stick[0] * 30.0,
+        y: layout.stick_center.y + stick[1] * 30.0,
+    };
+    children.push(overlay_circle(knob, 27.0, "", state.stick_active.get(), 20.0));
+    let labels = [
+        (abi::BUTTON_A, "A"),
+        (abi::BUTTON_B, "B"),
+        (abi::BUTTON_X, "X"),
+        (abi::BUTTON_Y, "Y"),
+        (abi::BUTTON_L, "L"),
+        (abi::BUTTON_R, "R"),
+        (abi::BUTTON_Z, "Z"),
+        (abi::BUTTON_START, "START"),
+    ];
+    for (bit, center, r) in layout.buttons {
+        let label = labels.iter().find(|(b, _)| *b == bit).map(|(_, l)| *l).unwrap_or("");
+        let font_size = if r >= 30.0 { 22.0 } else { 16.0 };
+        children.push(overlay_circle(
+            center,
+            r,
+            label,
+            pressed_bits & bit != 0,
+            font_size,
+        ));
     }
     ZStack(Modifier::new().fill_max_size()).child(children)
 }

@@ -36,6 +36,12 @@ fn set_env(key: &str, value: &str) {
     unsafe { std::env::set_var(key, value) };
 }
 
+#[derive(Clone, Copy)]
+enum OverlayKind {
+    Stick,
+    Button(u32),
+}
+
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const MAX_CATCHUP: Duration = Duration::from_millis(250);
 
@@ -81,6 +87,7 @@ struct Host {
     stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
     disc_pick_rx: Option<std::sync::mpsc::Receiver<Result<disc::DiscMsg, String>>>,
+    overlay_contacts: std::collections::HashMap<u64, OverlayKind>,
     screen_size: Arc<std::sync::atomic::AtomicU64>,
     applied_scale: u32,
     last_aspect_sent: i32,
@@ -160,6 +167,7 @@ impl Host {
             stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
             disc_pick_rx: None,
+            overlay_contacts: std::collections::HashMap::new(),
             screen_size: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             applied_scale: 0,
             last_aspect_sent: -99,
@@ -208,13 +216,23 @@ impl Host {
             sched.scale.max(1e-6) / sched.size.1.max(1) as f32,
         );
         self.read_touch_fifo(sched);
-        self.drain_staged_touches();
+        self.drain_staged_touches(
+            sched.size.0 as f32 / sched.scale,
+            sched.size.1 as f32 / sched.scale,
+            sched.scale,
+        );
         self.poll_disc_pick();
         self.apply_settings();
         self.ui_state.focused.set(sched.window_focused);
         let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
         input::apply_injected_pad(&mut self.input, &self.injected_pad);
+        self.input.buttons |= self.ui_state.touch_buttons.get() as u32;
+        if self.ui_state.stick_active.get() {
+            let stick = self.ui_state.stick.get();
+            self.input.stick_x = (stick[0].clamp(-1.0, 1.0) * 127.0) as i8;
+            self.input.stick_y = (stick[1].clamp(-1.0, 1.0) * 127.0) as i8;
+        }
         self.update_nav(sched);
         self.motion.poll();
         if self.core_initialized
@@ -300,7 +318,7 @@ impl Host {
     /// consumes the press edges once per frame; `take_touch_released` yields the
     /// lifted ids, which no longer have a staged position, so the last known
     /// normalized position is kept for the release.
-    fn drain_staged_touches(&mut self) {
+    fn drain_staged_touches(&mut self, dp_w: f32, dp_h: f32, scale: f32) {
         if self.prelaunch {
             return;
         }
@@ -310,18 +328,74 @@ impl Host {
             let released = staging.take_touch_released();
             (contacts, released)
         };
+        let layout = ui::overlay_layout(dp_w, dp_h);
+        let classify = |x: f32, y: f32| -> Option<OverlayKind> {
+            let dx = x - layout.stick_center.x;
+            let dy = y - layout.stick_center.y;
+            if dx * dx + dy * dy <= (layout.stick_radius + 16.0).powi(2) {
+                return Some(OverlayKind::Stick);
+            }
+            for (bit, center, r) in layout.buttons {
+                let dx = x - center.x;
+                let dy = y - center.y;
+                if dx * dx + dy * dy <= (r + 8.0).powi(2) {
+                    return Some(OverlayKind::Button(bit));
+                }
+            }
+            None
+        };
         for contact in &contacts {
             let x = contact.pos.x * self.stage_ratio.0;
             let y = contact.pos.y * self.stage_ratio.1;
-            let phase = if contact.just_pressed { 0 } else { 1 };
+            let dp_x = contact.pos.x / scale;
+            let dp_y = contact.pos.y / scale;
             self.touch_positions.insert(contact.id, (x, y));
-            self.core.touch(contact.id, phase, x, y);
+            if contact.just_pressed {
+                match classify(dp_x, dp_y) {
+                    Some(kind) => {
+                        self.overlay_contacts.insert(contact.id, kind);
+                    }
+                    None => self.core.touch(contact.id, 0, x, y),
+                }
+            }
+            match self.overlay_contacts.get(&contact.id) {
+                Some(OverlayKind::Stick) => {
+                    let dx = (dp_x - layout.stick_center.x) / layout.stick_radius;
+                    let dy = (dp_y - layout.stick_center.y) / layout.stick_radius;
+                    let len = dx.hypot(dy);
+                    let (vx, vy) = if len > 1.0 { (dx / len, dy / len) } else { (dx, dy) };
+                    let dead = 0.12;
+                    self.ui_state.stick.set(if len < dead { [0.0, 0.0] } else { [vx, vy] });
+                    self.ui_state.stick_active.set(len >= dead);
+                }
+                Some(OverlayKind::Button(_)) => {}
+                None => {
+                    if !contact.just_pressed {
+                        self.core.touch(contact.id, 1, x, y);
+                    }
+                }
+            }
         }
         for id in released {
-            if let Some((x, y)) = self.touch_positions.remove(&id) {
+            if let Some(kind) = self.overlay_contacts.remove(&id) {
+                if matches!(kind, OverlayKind::Stick)
+                    && !self.overlay_contacts.values().any(|k| matches!(k, OverlayKind::Stick))
+                {
+                    self.ui_state.stick.set([0.0, 0.0]);
+                    self.ui_state.stick_active.set(false);
+                }
+            } else if let Some((x, y)) = self.touch_positions.remove(&id) {
                 self.core.touch(id, 2, x, y);
             }
         }
+        let bits = self
+            .overlay_contacts
+            .values()
+            .fold(0u32, |acc, kind| match kind {
+                OverlayKind::Button(bit) => acc | bit,
+                OverlayKind::Stick => acc,
+            });
+        self.ui_state.touch_buttons.set(bits as u16);
     }
 
     fn read_touch_fifo(&mut self, sched: &mut Scheduler) {
@@ -668,10 +742,17 @@ impl Host {
             let elapsed = self.intro_started_at.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
             ui::view(ctx, sched, assets, &self.ui_state, elapsed)
         } else {
-            Callback::embedded_view(
-                Modifier::new().fill_max_size(),
-                GameViewport::new(self.frame.clone(), self.screen_size.clone()),
-            )
+            ZStack(Modifier::new().fill_max_size()).child(vec![
+                Callback::embedded_view(
+                    Modifier::new().fill_max_size(),
+                    GameViewport::new(self.frame.clone(), self.screen_size.clone()),
+                ),
+                ui::touch_overlay(
+                    &self.ui_state,
+                    sched.size.0 as f32 / sched.scale,
+                    sched.size.1 as f32 / sched.scale,
+                ),
+            ])
         };
         let tracker = self.touch_menu.clone();
         let pending = self.touch_menu_pending.clone();
