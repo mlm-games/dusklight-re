@@ -23,6 +23,8 @@ path = "src/main.rs"
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
 android_logger = "0.15"
+jni = "0.22"
+ndk-context = "0.1"
 
 [features]
 real-core = []
@@ -42,3 +44,5 @@ log = "0.4"
 web-time = "1"
 libloading = "0.9"
 glam = "0.33"
+rlobkit-dialogs = "0.8"
+futures-lite = "2"

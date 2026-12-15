@@ -19,6 +19,7 @@ mod abi;
 mod assets;
 mod audio;
 mod core;
+mod disc;
 mod input;
 mod nav;
 mod touch_menu;
@@ -28,6 +29,11 @@ mod window_settings;
 
 use core::{Core, default_core};
 use viewport::{Frame, GameViewport};
+
+fn set_env(key: &str, value: &str) {
+    // Callers run on the host main thread; other threads only read env at startup.
+    unsafe { std::env::set_var(key, value) };
+}
 
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const MAX_CATCHUP: Duration = Duration::from_millis(250);
@@ -73,6 +79,7 @@ struct Host {
     touch_positions: std::collections::HashMap<u64, (f32, f32)>,
     stage_ratio: (f32, f32),
     touch_buffer: Vec<u8>,
+    disc_pick_rx: Option<std::sync::mpsc::Receiver<Result<disc::DiscMsg, String>>>,
 }
 
 impl Host {
@@ -84,6 +91,18 @@ impl Host {
         }
         #[cfg(not(feature = "recko-shared"))]
         core.init(width, height);
+        if std::env::var_os("DUSK_DISC_PATH").is_some() && std::env::var_os("DUSK_DISC_STATUS").is_none() {
+            set_env("DUSK_DISC_STATUS", "good");
+        }
+        if std::env::var_os("DUSK_DISC_PATH").is_none()
+            && let Some(path) = disc::remembered()
+        {
+            set_env("DUSK_DISC_PATH", &path.to_string_lossy());
+            set_env("DUSK_DISC_STATUS", "good");
+            if let Some(name) = path.file_name() {
+                set_env("DUSK_DISC_DETAIL", &name.to_string_lossy());
+            }
+        }
         let now = Instant::now();
         Self {
             core: Box::new(core),
@@ -134,6 +153,7 @@ impl Host {
             touch_positions: std::collections::HashMap::new(),
             stage_ratio: (1.0, 1.0),
             touch_buffer: Vec::new(),
+            disc_pick_rx: None,
         }
     }
 
@@ -176,6 +196,7 @@ impl Host {
         );
         self.read_touch_fifo(sched);
         self.drain_staged_touches();
+        self.poll_disc_pick();
         self.ui_state.focused.set(sched.window_focused);
         let force_focus = std::env::var_os("DUSK_IGNORE_FOCUS").is_some();
         self.input = input::sample(sched, &mut self.pointer, force_focus);
@@ -476,9 +497,56 @@ impl Host {
         self.prev_pad = pad.map(|p| p.pressed.clone()).unwrap_or_default();
     }
 
+    fn start_disc_pick(&mut self) {
+        if self.disc_pick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.disc_pick_rx = Some(rx);
+        disc::spawn_picker(tx);
+    }
+
+    fn poll_disc_pick(&mut self) {
+        let Some(rx) = self.disc_pick_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(disc::DiscMsg::Picked(name))) => {
+                set_env("DUSK_DISC_STATUS", "verifying");
+                set_env("DUSK_DISC_DETAIL", &name);
+            }
+            Ok(Ok(disc::DiscMsg::Ready(path))) => {
+                self.disc_pick_rx = None;
+                ui::log_control(&format!("disc picked {}", path.display()));
+                disc::remember(&path);
+                set_env("DUSK_DISC_PATH", &path.to_string_lossy());
+                set_env("DUSK_DISC_STATUS", "good");
+                if let Some(name) = path.file_name() {
+                    set_env("DUSK_DISC_DETAIL", &name.to_string_lossy());
+                }
+            }
+            Ok(Err(error)) => {
+                self.disc_pick_rx = None;
+                ui::log_control(&format!("disc pick ended: {error}"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.disc_pick_rx = None;
+            }
+        }
+    }
+
     fn act(&mut self, action: ui::Action) {
         match action {
-            ui::Action::SelectDiscOrPlay => ui::log_control("confirm 0"),
+            ui::Action::SelectDiscOrPlay => {
+                ui::log_control("confirm 0");
+                let status = std::env::var("DUSK_DISC_STATUS").unwrap_or_else(|_| "none".to_string());
+                match status.as_str() {
+                    "none" => self.start_disc_pick(),
+                    "good" => self.prelaunch = false,
+                    _ => {}
+                }
+            }
             ui::Action::Settings => {
                 ui::log_control("confirm 1");
                 *self.ui_state.panel.borrow_mut() = "settings".into();
@@ -672,6 +740,11 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(target_os = "android")]
 pub fn run_android(app: winit::platform::android::activity::AndroidApp) -> anyhow::Result<()> {
+    // SAFETY: the VM and activity pointers come from the Android runtime and
+    // stay valid for the process lifetime.
+    unsafe {
+        rlobkit_dialogs::init_with_android_context(app.vm_as_ptr(), app.activity_as_ptr());
+    }
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );

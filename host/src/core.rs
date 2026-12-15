@@ -131,10 +131,20 @@ impl FfiCore {
                 .to_string()
             }
         });
+        let library = unsafe { libloading::Library::new(path) }.expect("dusk core library");
+        #[cfg(target_os = "android")]
+        if let Ok(set_context) = unsafe {
+            library.get::<unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void)>(
+                b"dusk_core_set_jni_context\0",
+            )
+        } {
+            let context = ndk_context::android_context();
+            unsafe { set_context(context.vm(), context.context()) };
+        }
         Self {
             width: 1,
             height: 1,
-            _library: unsafe { libloading::Library::new(path) }.expect("dusk core library"),
+            _library: library,
         }
     }
 

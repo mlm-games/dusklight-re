@@ -392,10 +392,164 @@ extern "C" void dusk_core_frame_size(uint32_t* width, uint32_t* height) {
 }  // extern "C"
 
 
+#if defined(__ANDROID__)
+#include <dlfcn.h>
+
+static JavaVM* g_jniVm = nullptr;
+static jobject g_jniActivity = nullptr;
+
+static bool dusk_attach_env(JNIEnv** env) {
+    *env = nullptr;
+    if (g_jniVm->GetEnv(reinterpret_cast<void**>(env), JNI_VERSION_1_6) == JNI_OK && *env != nullptr) {
+        return false;
+    }
+    return g_jniVm->AttachCurrentThread(env, nullptr) == JNI_OK && *env != nullptr;
+}
+
+extern "C" void dusk_core_set_jni_context(void* vm, void* activity) {
+    if (vm == nullptr || activity == nullptr || g_jniVm != nullptr) {
+        return;
+    }
+    g_jniVm = static_cast<JavaVM*>(vm);
+    JNIEnv* env = nullptr;
+    bool attached = dusk_attach_env(&env);
+    if (env == nullptr) {
+        g_jniVm = nullptr;
+        return;
+    }
+    g_jniActivity = env->NewGlobalRef(static_cast<jobject>(activity));
+    if (g_jniActivity == nullptr) {
+        g_jniVm = nullptr;
+    }
+    if (attached) {
+        g_jniVm->DetachCurrentThread();
+    }
+}
+
+static void dusk_setup_sdl_jni() {
+    if (g_jniVm == nullptr || g_jniActivity == nullptr) {
+        return;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = dusk_attach_env(&env);
+    if (env == nullptr) {
+        return;
+    }
+    auto clear = [&env] {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    };
+    jclass activityClass = env->GetObjectClass(g_jniActivity);
+    jmethodID getLoader = env->GetMethodID(activityClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject loader = env->CallObjectMethod(g_jniActivity, getLoader);
+    clear();
+    jclass loaderClass = env->GetObjectClass(loader);
+    jmethodID loadClass = env->GetMethodID(loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+    auto load = [&env, &loader, loadClass, &clear](const char* name) -> jclass {
+        jstring className = env->NewStringUTF(name);
+        auto result = env->CallObjectMethod(loader, loadClass, className);
+        env->DeleteLocalRef(className);
+        clear();
+        return static_cast<jclass>(result);
+    };
+    jclass sdlActivityClass = load("org.libsdl.app.SDLActivity");
+    jclass sdlClass = load("org.libsdl.app.SDL");
+    if (sdlActivityClass == nullptr || sdlClass == nullptr) {
+        if (attached) {
+            g_jniVm->DetachCurrentThread();
+        }
+        return;
+    }
+    {
+        jclass sdlInitClass = load("dev.twilitrealm.duskhost.SdlInit");
+        if (sdlInitClass != nullptr) {
+            jmethodID setup = env->GetStaticMethodID(sdlInitClass, "setup", "()V");
+            clear();
+            if (setup != nullptr) {
+                env->CallStaticVoidMethod(sdlInitClass, setup);
+                clear();
+            }
+        }
+    }
+    jmethodID setContext = env->GetStaticMethodID(sdlClass, "setContext", "(Landroid/app/Activity;)V");
+    if (setContext != nullptr) {
+        env->CallStaticVoidMethod(sdlClass, setContext, g_jniActivity);
+        clear();
+    }
+    using OnLoadFn = jint (*)(JavaVM*, void*);
+    using SetupFn = void (*)(JNIEnv*, jclass);
+    auto* onLoad = reinterpret_cast<OnLoadFn>(dlsym(RTLD_DEFAULT, "JNI_OnLoad"));
+    auto* setup = reinterpret_cast<SetupFn>(dlsym(RTLD_DEFAULT, "Java_org_libsdl_app_SDLActivity_nativeSetupJNI"));
+    if (setup != nullptr) {
+        JNINativeMethod method{"nativeSetupJNI", "()V", reinterpret_cast<void*>(setup)};
+        env->RegisterNatives(sdlActivityClass, &method, 1);
+        clear();
+    }
+    (void)onLoad;
+    if (setup != nullptr) {
+        setup(env, sdlActivityClass);
+        clear();
+    }
+    for (const char* manager : {"org.libsdl.app.SDLControllerManager", "org.libsdl.app.SDLAudioManager"}) {
+        jclass managerClass = load(manager);
+        if (managerClass == nullptr) {
+            continue;
+        }
+        std::string symbol = "Java_";
+        for (const char* p = manager; *p; ++p) {
+            symbol += (*p == '.') ? '_' : *p;
+        }
+        symbol += "_nativeSetupJNI";
+        using ManagerSetupFn = void (*)(JNIEnv*, jclass);
+        auto* managerSetup = reinterpret_cast<ManagerSetupFn>(dlsym(RTLD_DEFAULT, symbol.c_str()));
+        if (managerSetup != nullptr) {
+            managerSetup(env, managerClass);
+            clear();
+        }
+        jmethodID initialize = env->GetStaticMethodID(managerClass, "initialize", "()V");
+        clear();
+        if (initialize != nullptr) {
+            env->CallStaticVoidMethod(managerClass, initialize);
+            clear();
+        }
+    }
+    {
+        using SetMainReadyFn = void (*)();
+        auto* setMainReady = reinterpret_cast<SetMainReadyFn>(dlsym(RTLD_DEFAULT, "SDL_SetMainReady"));
+        if (setMainReady != nullptr) {
+            setMainReady();
+        }
+    }
+    if (attached) {
+        g_jniVm->DetachCurrentThread();
+    }
+}
+#endif
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL Java_dev_twilitrealm_duskhost_SdlInit_setup(JNIEnv* env, jclass) {
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) == JNI_OK && vm != nullptr) {
+        using OnLoadFn = jint (*)(JavaVM*, void*);
+        auto* onLoad = reinterpret_cast<OnLoadFn>(dlsym(RTLD_DEFAULT, "JNI_OnLoad"));
+        if (onLoad != nullptr) {
+            onLoad(vm, nullptr);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+}
+#endif
+
 extern "C" void dusk_core_init(uint32_t width, uint32_t height) {
     if (g_gameThread.joinable()) {
         return;
     }
+#if defined(__ANDROID__)
+    dusk_setup_sdl_jni();
+#endif
     setenv("DUSK_CORE_HIDDEN", "1", 1);
     setenv("DUSK_HOST_HIDDEN", "1", 1);
     aurora::device::set_host_rumble(&dusk_host_rumble);
