@@ -2238,6 +2238,9 @@ void dusk_drain_host_touches() {
         std::lock_guard<std::mutex> lock(g_touchMutex);
         pending.swap(g_touchQueue);
     }
+    if (auto* ctx = aurora::rmlui::get_context()) {
+        ctx->Update();
+    }
     for (auto& event : pending) {
         aurora::rmlui::handle_event(event);
         dusk::ui::handle_event(event);

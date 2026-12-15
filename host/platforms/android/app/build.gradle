@@ -2,8 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
-def realCore = providers.gradleProperty('sdlAndroidSourceDir').isPresent()
 def gameDir = rootProject.file('../../..')
+def borealisProps = new Properties()
+def borealisPropsFile = new File(gameDir, 'build/recko-android/borealis-android.properties')
+if (borealisPropsFile.exists()) {
+    borealisPropsFile.withInputStream { borealisProps.load(it) }
+}
+def sdlAndroidSourceDir = providers.gradleProperty('sdlAndroidSourceDir')
+        .getOrElse(borealisProps.getProperty('borealis.sdlJavaDir', ''))
+def realCore = !sdlAndroidSourceDir.isEmpty()
 def resourceAssets = layout.buildDirectory.dir('generated/dusk-assets').get().asFile
 if (realCore) {
     tasks.register('syncDuskAssets', Sync) {
@@ -30,21 +37,10 @@ android {
     sourceSets {
         main {
             jniLibs.srcDirs = ['src/main/jniLibs']
-            if (!realCore) {
-                def borealisProps = new Properties()
-                def propsFile = new File(gameDir, 'build/recko-android/borealis-android.properties')
-                if (propsFile.exists()) {
-                    propsFile.withInputStream { borealisProps.load(it) }
-                    def sdlJavaDir = borealisProps.getProperty('borealis.sdlJavaDir')
-                    if (sdlJavaDir) {
-                        java.srcDirs += [sdlJavaDir]
-                    }
-                }
-            }
             if (realCore) {
                 java.srcDirs += [
                         'src/realCore/java',
-                        rootProject.file(providers.gradleProperty('sdlAndroidSourceDir').get()),
+                        rootProject.file(sdlAndroidSourceDir),
                         new File(gameDir, 'extern/aurora/platforms/android/java'),
                         new File(gameDir, 'extern/borealis/platforms/android/java')
                 ]

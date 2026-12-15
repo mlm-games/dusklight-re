@@ -9,10 +9,10 @@ use repose_core::input::{
     PointerKind,
 };
 use repose_core::runtime::Scheduler;
-use repose_core::{Modifier, View};
+use repose_core::{Alignment, Modifier, View};
 use repame_shell::MotionSource;
 use repose_render_wgpu::Callback;
-use repose_ui::{ViewExt, ZStack};
+use repose_ui::{Box, ViewExt, ZStack};
 use web_time::Instant;
 
 mod abi;
@@ -2157,7 +2157,12 @@ impl Host {
                     && self.panel_data.panel.is_none()
                     && self.panel_data.modal.is_none()
                 {
-                    children.push(gameui::toasts_view(&self.panel_data));
+                    children.push(
+                        Box(Modifier::new()
+                            .fill_max_size()
+                            .content_alignment(Alignment::TopEnd))
+                        .child(gameui::toasts_view(&self.panel_data)),
+                    );
                 }
                 if self.panel_data.menu_open
                     && self.panel_data.panel.is_none()
@@ -2167,12 +2172,17 @@ impl Host {
                     let achievements_visible = current_mode.is_empty()
                         || current_mode == "vanilla"
                         || current_mode == "vanilla_speedrun";
-                    children.push(gameui::menu_bar_view(
-                        &self.panel_data,
-                        self.setting_bool("backend.enableAdvancedSettings"),
-                        self.panel_data.speedrun,
-                        achievements_visible,
-                    ));
+                    children.push(
+                        Box(Modifier::new()
+                            .fill_max_size()
+                            .content_alignment(Alignment::TopStart))
+                        .child(gameui::menu_bar_view(
+                            &self.panel_data,
+                            self.setting_bool("backend.enableAdvancedSettings"),
+                            self.panel_data.speedrun,
+                            achievements_visible,
+                        )),
+                    );
                 }
             }
             children.extend(overlays);
