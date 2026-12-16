@@ -883,6 +883,67 @@ std::optional<float> item_oil_fill_for_button(Control control) noexcept {
         static_cast<float>(dComIfGs_getOil()) / static_cast<float>(maxOil), 0.0f, 1.0f);
 }
 
+namespace {
+
+uint64_t dusk_touch_hash_source(const std::string& source) noexcept {
+    uint64_t hash = 1469598103934665603ull;
+    for (const unsigned char ch : source) {
+        hash ^= ch;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+}  // namespace
+
+extern "C" bool dusk_core_touch_icon(
+    uint32_t which, uint8_t* dst, uint32_t cap, uint32_t* w, uint32_t* h, uint64_t* rev_out) {
+    using namespace dusk::ui;
+    std::string source;
+    uint64_t revision = 0;
+    switch (which) {
+    case 0:
+        source = item_icon_source_for_button(Control::B);
+        break;
+    case 1:
+        source = item_icon_source_for_button(Control::X);
+        break;
+    case 2:
+        source = item_icon_source_for_button(Control::Y);
+        break;
+    case 3:
+        source = midna_icon_source();
+        revision = midna_icon_revision();
+        break;
+    default:
+        return false;
+    }
+    if (which != 3) {
+        revision = dusk_touch_hash_source(source);
+    }
+    if (rev_out != nullptr) {
+        *rev_out = revision;
+    }
+    if (source.empty()) {
+        return false;
+    }
+    auto pixels = icon_rgba_for_source(source);
+    if (!pixels || pixels->width <= 0 || pixels->height <= 0) {
+        return false;
+    }
+    if (w != nullptr) {
+        *w = static_cast<uint32_t>(pixels->width);
+    }
+    if (h != nullptr) {
+        *h = static_cast<uint32_t>(pixels->height);
+    }
+    if (dst == nullptr || cap < pixels->rgba.size()) {
+        return false;
+    }
+    std::memcpy(dst, pixels->rgba.data(), pixels->rgba.size());
+    return true;
+}
+
 }  // namespace dusk::ui
 
 #else
@@ -913,4 +974,18 @@ std::optional<IconPixels> icon_rgba_for_source(const std::string&) noexcept {
 
 }  // namespace dusk::ui
 
+#endif
+
+#if !defined(AURORA_ENABLE_RMLUI)
+extern "C" bool dusk_core_touch_icon(
+    uint32_t, uint8_t*, uint32_t, uint32_t*, uint32_t*, uint64_t*) {
+    return false;
+}
+#endif
+
+#if !defined(AURORA_ENABLE_RMLUI)
+extern "C" bool dusk_core_touch_icon(
+    uint32_t, uint8_t*, uint32_t, uint32_t*, uint32_t*, uint64_t*) {
+    return false;
+}
 #endif

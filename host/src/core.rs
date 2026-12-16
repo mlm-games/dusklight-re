@@ -175,290 +175,77 @@ impl Core for MockCore {
 }
 
 #[cfg(feature = "real-core")]
-pub struct FfiCore {
+pub struct LinkedCore {
     width: u32,
     height: u32,
-    _library: libloading::Library,
 }
 
 #[cfg(feature = "real-core")]
-impl FfiCore {
-    fn load() -> Self {
-        let path = std::env::var("DUSK_CORE_LIB").unwrap_or_else(|_| {
-            #[cfg(target_os = "android")]
-            {
-                "libdusk_core_bridge.so".to_string()
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../build/paired-linux/libdusk_core_bridge.so"
-                )
-                .to_string()
-            }
-        });
-        let library = unsafe { libloading::Library::new(path) }.expect("dusk core library");
-        #[cfg(target_os = "android")]
-        if let Ok(set_context) = unsafe {
-            library.get::<unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void)>(
-                b"dusk_core_set_jni_context\0",
-            )
-        } {
-            let context = ndk_context::android_context();
-            unsafe { set_context(context.vm(), context.context()) };
-        }
+type JsonFn = unsafe extern "C" fn(*mut u8, u32) -> u32;
+#[cfg(feature = "real-core")]
+type JsonStrFn = unsafe extern "C" fn(*const u8, *mut u8, u32) -> u32;
+
+#[cfg(feature = "real-core")]
+fn json_call(get: JsonFn) -> Option<serde_json::Value> {
+    let need = unsafe { get(std::ptr::null_mut(), 0) } as usize;
+    let mut buf = vec![0u8; need + 1];
+    let written = unsafe { get(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    buf.truncate(written);
+    serde_json::from_slice(&buf).ok()
+}
+
+#[cfg(feature = "real-core")]
+fn json_call_str(get: JsonStrFn, arg: &str) -> Option<serde_json::Value> {
+    let arg = std::ffi::CString::new(arg).unwrap_or_default();
+    let need = unsafe { get(arg.as_ptr() as *const u8, std::ptr::null_mut(), 0) } as usize;
+    let mut buf = vec![0u8; need + 1];
+    let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    buf.truncate(written);
+    serde_json::from_slice(&buf).ok()
+}
+
+#[cfg(feature = "real-core")]
+fn json_call_once_str(get: JsonStrFn, arg: &str) -> Option<serde_json::Value> {
+    let arg = std::ffi::CString::new(arg).unwrap_or_default();
+    let mut buf = vec![0u8; 1 << 20];
+    let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    buf.truncate(written.min(buf.len()));
+    serde_json::from_slice(&buf).ok()
+}
+
+#[cfg(feature = "real-core")]
+fn cstr(text: &str) -> std::ffi::CString {
+    std::ffi::CString::new(text).unwrap_or_default()
+}
+
+#[cfg(feature = "real-core")]
+impl LinkedCore {
+    pub fn new() -> Self {
         Self {
             width: 1,
             height: 1,
-            _library: library,
-        }
-    }
-
-    fn init_fn(&self) -> unsafe extern "C" fn(u32, u32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(u32, u32)>(b"dusk_core_init\0")
-                .unwrap()
-        }
-    }
-
-    fn tick_fn(&self) -> unsafe extern "C" fn(*const HostInput, f64) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(*const HostInput, f64)>(b"dusk_core_tick\0")
-                .unwrap()
-        }
-    }
-
-    fn frame_fn(&self) -> unsafe extern "C" fn(*mut u8, u32, u32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(*mut u8, u32, u32)>(b"dusk_core_frame\0")
-                .unwrap()
-        }
-    }
-
-    fn shutdown_fn(&self) -> unsafe extern "C" fn() {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn()>(b"dusk_core_shutdown\0")
-                .unwrap()
-        }
-    }
-
-    fn resize_fn(&self) -> unsafe extern "C" fn(u32, u32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(u32, u32)>(b"dusk_core_resize\0")
-                .unwrap()
-        }
-    }
-
-    fn frame_size_fn(&self) -> unsafe extern "C" fn(*mut u32, *mut u32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(*mut u32, *mut u32)>(b"dusk_core_frame_size\0")
-                .unwrap()
-        }
-    }
-
-    fn audio_fill_fn(&self) -> unsafe extern "C" fn(*mut f32, u32, u32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(*mut f32, u32, u32)>(b"dusk_core_audio_fill\0")
-                .unwrap()
-        }
-    }
-
-    fn gyro_fn(&self) -> unsafe extern "C" fn(f32, f32, f32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(f32, f32, f32)>(b"dusk_host_gyro\0")
-                .unwrap()
-        }
-    }
-
-    fn accel_fn(&self) -> unsafe extern "C" fn(f32, f32, f32) {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn(f32, f32, f32)>(b"dusk_host_accel\0")
-                .unwrap()
-        }
-    }
-
-    fn audio_channels_fn(&self) -> unsafe extern "C" fn() -> i32 {
-        unsafe {
-            *self
-                ._library
-                .get::<unsafe extern "C" fn() -> i32>(b"dusk_core_audio_channels\0")
-                .unwrap()
-        }
-    }
-
-    fn touch_snapshot(&self) -> Option<crate::touch::TouchSnapshot> {
-        type Fn = unsafe extern "C" fn(*mut crate::touch::TouchSnapshot) -> bool;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_core_touch_snapshot\0").ok()? };
-        let mut snapshot = crate::touch::TouchSnapshot::default();
-        if unsafe { get(&mut snapshot) } {
-            Some(snapshot)
-        } else {
-            None
-        }
-    }
-
-    fn touch_icon(&self, which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
-        type Fn = unsafe extern "C" fn(u32, *mut u8, u32, *mut u32, *mut u32, *mut u64) -> bool;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_core_touch_icon\0").ok()? };
-        let (mut w, mut h, mut rev) = (0u32, 0u32, 0u64);
-        let _ = unsafe { get(which, std::ptr::null_mut(), 0, &mut w, &mut h, &mut rev) };
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
-        if unsafe { get(which, pixels.as_mut_ptr(), pixels.len() as u32, &mut w, &mut h, &mut rev) } {
-            Some((rev, w, h, pixels))
-        } else {
-            None
-        }
-    }
-
-    fn touch_layout_begin(&self) {
-        if let Ok(get) = unsafe {
-            self._library
-                .get::<unsafe extern "C" fn()>(b"dusk_core_touch_layout_begin\0")
-        } {
-            unsafe { get() };
-        }
-    }
-
-    fn touch_layout_all(&self) -> Vec<crate::touch::TouchLayoutEntry> {
-        let Ok(get) = (unsafe {
-            self._library.get::<unsafe extern "C" fn(*mut crate::touch::TouchLayoutEntry, u32) -> u32>(
-                b"dusk_core_touch_layout_get_all\0",
-            )
-        }) else {
-            return Vec::new();
-        };
-        let count = unsafe { get(std::ptr::null_mut(), 0) } as usize;
-        let mut entries = vec![crate::touch::TouchLayoutEntry::default(); count];
-        let filled = unsafe { get(entries.as_mut_ptr(), count as u32) } as usize;
-        entries.truncate(filled.min(count));
-        entries
-    }
-
-    fn touch_layout_set(&self, index: u32, entry: &crate::touch::TouchLayoutEntry) {
-        if let Ok(get) = unsafe {
-            self._library.get::<unsafe extern "C" fn(u32, f32, f32, f32, f32, f32, i32) -> bool>(
-                b"dusk_core_touch_layout_set\0",
-            )
-        } {
-            let _ = unsafe { get(index, entry.x, entry.y, entry.w, entry.h, entry.scale, entry.anchor) };
-        }
-    }
-
-    fn touch_layout_commit(&self) {
-        if let Ok(get) = unsafe {
-            self._library
-                .get::<unsafe extern "C" fn()>(b"dusk_core_touch_layout_commit\0")
-        } {
-            unsafe { get() };
-        }
-    }
-
-    fn touch_layout_cancel(&self) {
-        if let Ok(get) = unsafe {
-            self._library
-                .get::<unsafe extern "C" fn()>(b"dusk_core_touch_layout_cancel\0")
-        } {
-            unsafe { get() };
-        }
-    }
-
-    fn touch_layout_reset_working(&self) {
-        if let Ok(get) = unsafe {
-            self._library
-                .get::<unsafe extern "C" fn() -> bool>(b"dusk_core_touch_layout_reset_working\0")
-        } {
-            let _ = unsafe { get() };
-        }
-    }
-
-    fn json_call(&self, sym: &[u8]) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(sym).ok()? };
-        let need = unsafe { get(std::ptr::null_mut(), 0) } as usize;
-        let mut buf = vec![0u8; need + 1];
-        let written = unsafe { get(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written);
-        serde_json::from_slice(&buf).ok()
-    }
-
-    fn json_call_str(&self, sym: &[u8], arg: &str) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(sym).ok()? };
-        let arg = std::ffi::CString::new(arg).unwrap_or_default();
-        let need = unsafe { get(arg.as_ptr() as *const u8, std::ptr::null_mut(), 0) } as usize;
-        let mut buf = vec![0u8; need + 1];
-        let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written);
-        serde_json::from_slice(&buf).ok()
-    }
-
-    fn json_call_once_str(&self, sym: &[u8], arg: &str) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(sym).ok()? };
-        let arg = std::ffi::CString::new(arg).unwrap_or_default();
-        let mut buf = vec![0u8; 1 << 20];
-        let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written.min(buf.len()));
-        serde_json::from_slice(&buf).ok()
-    }
-
-    fn call_str(&self, sym: &[u8], arg: &str) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8) -> bool;
-        let arg = std::ffi::CString::new(arg).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(sym) } {
-            Ok(get) => unsafe { get(arg.as_ptr() as *const u8) },
-            Err(_) => false,
-        }
-    }
-
-    fn call_str2(&self, sym: &[u8], a: &str, on: bool) {
-        type Fn = unsafe extern "C" fn(*const u8, bool);
-        let a = std::ffi::CString::new(a).unwrap_or_default();
-        if let Ok(get) = unsafe { self._library.get::<Fn>(sym) } {
-            unsafe { get(a.as_ptr() as *const u8, on) };
-        }
-    }
-
-    fn call_unit(&self, sym: &[u8]) {
-        if let Ok(get) = unsafe { self._library.get::<unsafe extern "C" fn()>(sym) } {
-            unsafe { get() };
         }
     }
 }
 
 #[cfg(feature = "real-core")]
-impl Core for FfiCore {
+impl Default for LinkedCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "real-core")]
+impl Core for LinkedCore {
     fn init(&mut self, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
-        unsafe { self.init_fn()(self.width, self.height) }
+        crate::bridge::init(self.width, self.height);
     }
 
-    fn tick(&mut self, input: &HostInput, dt_secs: f64) {
+    fn tick(&mut self, input: &HostInput, _dt_secs: f64) {
         log_core_state(input);
-        unsafe { self.tick_fn()(input, dt_secs) }
+        crate::bridge::tick(input);
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -467,7 +254,7 @@ impl Core for FfiCore {
         }
         self.width = width;
         self.height = height;
-        unsafe { self.resize_fn()(width, height) }
+        crate::bridge::resize(width, height);
     }
 
     fn size(&self) -> (u32, u32) {
@@ -475,183 +262,247 @@ impl Core for FfiCore {
     }
 
     fn frame(&mut self, out: &mut Vec<u8>) -> (u32, u32) {
-        let mut width = 0u32;
-        let mut height = 0u32;
-        unsafe { self.frame_size_fn()(&mut width, &mut height) }
+        let (width, height) = crate::bridge::frame_size();
         if width != 0 && height != 0 {
             self.width = width;
             self.height = height;
         }
         out.resize((self.width as usize) * (self.height as usize) * 4, 0);
-        unsafe { self.frame_fn()(out.as_mut_ptr(), self.width, self.height) }
+        crate::bridge::frame_into(out, self.width, self.height);
         (self.width, self.height)
     }
 
     fn shutdown(&mut self) {
-        // The output device pulls blocks out of the core's audio heap, so it has
-        // to stop before that heap is torn down.
         crate::audio::stop();
-        unsafe { self.shutdown_fn()() }
+        crate::bridge::shutdown();
     }
 
     fn ensure_audio(&mut self) {
-        crate::audio::bind(self.audio_fill_fn(), self.audio_channels_fn());
+        crate::audio::bind(
+            crate::bridge::ffi::dusk_core_audio_fill,
+            crate::bridge::ffi::dusk_core_audio_channels,
+        );
         crate::audio::ensure_output();
     }
 
-
     fn gyro(&mut self, angular_velocity: glam::Vec3) {
-        unsafe {
-            self.gyro_fn()(angular_velocity.x, angular_velocity.y, angular_velocity.z)
-        }
+        crate::bridge::gyro(angular_velocity);
     }
 
     fn accel(&mut self, acceleration: glam::Vec3) {
-        unsafe { self.accel_fn()(acceleration.x, acceleration.y, acceleration.z) }
+        crate::bridge::accel(acceleration);
+    }
+
+    fn finished(&self) -> bool {
+        crate::bridge::finished()
+    }
+
+    fn touch(&self, id: u64, phase: u32, x: f32, y: f32) {
+        crate::bridge::touch(id, phase, x, y);
+    }
+
+    fn toggle_menu(&self) {
+        const SDL_SCANCODE_F1: u32 = 58;
+        crate::bridge::push_key(SDL_SCANCODE_F1, true);
+        crate::bridge::push_key(SDL_SCANCODE_F1, false);
     }
 
     fn touch_snapshot(&self) -> Option<crate::touch::TouchSnapshot> {
-        FfiCore::touch_snapshot(self)
+        let mut snapshot = crate::touch::TouchSnapshot::default();
+        if unsafe { crate::bridge::ffi::dusk_core_touch_snapshot(&mut snapshot) } {
+            Some(snapshot)
+        } else {
+            None
+        }
     }
 
     fn touch_icon(&self, which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
-        FfiCore::touch_icon(self, which)
+        let (mut w, mut h, mut rev) = (0u32, 0u32, 0u64);
+        let _ = unsafe {
+            crate::bridge::ffi::dusk_core_touch_icon(
+                which,
+                std::ptr::null_mut(),
+                0,
+                &mut w,
+                &mut h,
+                &mut rev,
+            )
+        };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        if unsafe {
+            crate::bridge::ffi::dusk_core_touch_icon(
+                which,
+                pixels.as_mut_ptr(),
+                pixels.len() as u32,
+                &mut w,
+                &mut h,
+                &mut rev,
+            )
+        } {
+            Some((rev, w, h, pixels))
+        } else {
+            None
+        }
     }
 
     fn touch_layout_begin(&self) {
-        FfiCore::touch_layout_begin(self)
+        unsafe { crate::bridge::ffi::dusk_core_touch_layout_begin() };
     }
 
     fn touch_layout_all(&self) -> Vec<crate::touch::TouchLayoutEntry> {
-        FfiCore::touch_layout_all(self)
+        let count =
+            unsafe { crate::bridge::ffi::dusk_core_touch_layout_get_all(std::ptr::null_mut(), 0) }
+                as usize;
+        let mut entries = vec![crate::touch::TouchLayoutEntry::default(); count];
+        let filled = unsafe {
+            crate::bridge::ffi::dusk_core_touch_layout_get_all(
+                entries.as_mut_ptr(),
+                count as u32,
+            )
+        } as usize;
+        entries.truncate(filled.min(count));
+        entries
     }
 
     fn touch_layout_set(&self, index: u32, entry: &crate::touch::TouchLayoutEntry) {
-        FfiCore::touch_layout_set(self, index, entry)
+        let _ = unsafe {
+            crate::bridge::ffi::dusk_core_touch_layout_set(
+                index,
+                entry.x,
+                entry.y,
+                entry.w,
+                entry.h,
+                entry.scale,
+                entry.anchor,
+            )
+        };
     }
 
     fn touch_layout_commit(&self) {
-        FfiCore::touch_layout_commit(self)
+        unsafe { crate::bridge::ffi::dusk_core_touch_layout_commit() };
     }
 
     fn touch_layout_cancel(&self) {
-        FfiCore::touch_layout_cancel(self)
+        unsafe { crate::bridge::ffi::dusk_core_touch_layout_cancel() };
     }
 
     fn touch_layout_reset_working(&self) {
-        FfiCore::touch_layout_reset_working(self)
+        let _ =
+            unsafe { crate::bridge::ffi::dusk_core_touch_layout_reset_working() };
     }
 
     fn settings_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_settings_snapshot\0")
+        json_call(crate::bridge::ffi::dusk_settings_snapshot)
     }
 
     fn settings_set(&self, name: &str, value: &serde_json::Value) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8) -> bool;
-        let resolved = unsafe { self._library.get::<Fn>(b"dusk_settings_set\0") };
-        let Ok(get) = resolved else {
-            return false;
-        };
-        let name = std::ffi::CString::new(name).unwrap_or_default();
-        let text = std::ffi::CString::new(value.to_string()).unwrap_or_default();
-        unsafe { get(name.as_ptr() as *const u8, text.as_ptr() as *const u8) }
+        let name = cstr(name);
+        let text = cstr(&value.to_string());
+        unsafe {
+            crate::bridge::ffi::dusk_settings_set(
+                name.as_ptr() as *const u8,
+                text.as_ptr() as *const u8,
+            )
+        }
     }
 
     fn settings_save(&self) {
-        self.call_unit(b"dusk_settings_save\0");
+        unsafe { crate::bridge::ffi::dusk_settings_save() };
     }
 
     fn open_data_path(&self) {
-        self.call_unit(b"dusk_open_data_path\0");
+        let _ = unsafe { crate::bridge::ffi::dusk_open_data_path() };
     }
 
     fn restore_window_size(&self) {
-        self.call_unit(b"dusk_restore_window_size\0");
+        unsafe { crate::bridge::ffi::dusk_restore_window_size() };
     }
 
     fn prelaunch_info(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_prelaunch_info\0")
+        json_call(crate::bridge::ffi::dusk_prelaunch_info)
     }
 
     fn prelaunch_set_disc(&self, path: &str) -> bool {
-        self.call_str(b"dusk_prelaunch_set_disc\0", path)
+        let path = cstr(path);
+        unsafe { crate::bridge::ffi::dusk_prelaunch_set_disc(path.as_ptr() as *const u8) }
     }
 
     fn prelaunch_cycle_mode(&self, delta: i32) -> bool {
-        type Fn = unsafe extern "C" fn(i32) -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_prelaunch_cycle_mode\0") } {
-            Ok(get) => unsafe { get(delta) },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_prelaunch_cycle_mode(delta) }
     }
 
     fn prelaunch_confirm_mismatch(&self) -> bool {
-        type Fn = unsafe extern "C" fn() -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_prelaunch_confirm_mismatch\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_prelaunch_confirm_mismatch() }
+    }
+
+    fn prelaunch_try_play(&self) -> i32 {
+        unsafe { crate::bridge::ffi::dusk_prelaunch_try_play() }
     }
 
     fn mods_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_mods_snapshot\0")
+        json_call(crate::bridge::ffi::dusk_mods_snapshot)
     }
 
     fn mod_set_enabled(&self, id: &str, on: bool) {
-        self.call_str2(b"dusk_mod_set_enabled\0", id, on);
+        let id = cstr(id);
+        unsafe { crate::bridge::ffi::dusk_mod_set_enabled(id.as_ptr() as *const u8, on) };
     }
 
     fn mod_uninstall(&self, id: &str) {
-        let _ = self.call_str(b"dusk_mod_uninstall\0", id);
+        let id = cstr(id);
+        let _ = unsafe { crate::bridge::ffi::dusk_mod_uninstall(id.as_ptr() as *const u8) };
     }
 
     fn mod_install(&self, path: &str) {
-        let _ = self.call_str(b"dusk_mod_install\0", path);
+        let path = cstr(path);
+        let _ = unsafe { crate::bridge::ffi::dusk_mod_install(path.as_ptr() as *const u8) };
     }
 
     fn mod_reload(&self, id: &str) {
-        let _ = self.call_str(b"dusk_mod_reload\0", id);
+        let id = cstr(id);
+        let _ = unsafe { crate::bridge::ffi::dusk_mod_reload(id.as_ptr() as *const u8) };
     }
 
     fn queue_action(&self, key: &str, action: i32) {
-        type Fn = unsafe extern "C" fn(*const u8, i32);
-        let key = std::ffi::CString::new(key).unwrap_or_default();
-        if let Ok(get) = unsafe { self._library.get::<Fn>(b"dusk_queue_action\0") } {
-            unsafe { get(key.as_ptr() as *const u8, action) };
-        }
+        let key = cstr(key);
+        unsafe { crate::bridge::ffi::dusk_queue_action(key.as_ptr() as *const u8, action) };
     }
 
     fn catalog_fetch(&self, search: &str, category: &str, sort: i32, page: i32) {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8, i32, i32);
-        let search = std::ffi::CString::new(search).unwrap_or_default();
-        let category = std::ffi::CString::new(category).unwrap_or_default();
-        if let Ok(get) = unsafe { self._library.get::<Fn>(b"dusk_catalog_fetch\0") } {
-            unsafe { get(search.as_ptr() as *const u8, category.as_ptr() as *const u8, sort, page) };
-        }
+        let search = cstr(search);
+        let category = cstr(category);
+        unsafe {
+            crate::bridge::ffi::dusk_catalog_fetch(
+                search.as_ptr() as *const u8,
+                category.as_ptr() as *const u8,
+                sort,
+                page,
+            )
+        };
     }
 
     fn catalog_poll(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_catalog_poll\0")
+        json_call(crate::bridge::ffi::dusk_catalog_poll)
     }
 
     fn catalog_detail_start(&self, id: &str) {
-        self.call_unit_str(b"dusk_catalog_detail\0", id);
+        let id = cstr(id);
+        unsafe { crate::bridge::ffi::dusk_catalog_detail(id.as_ptr() as *const u8) };
     }
 
     fn catalog_detail_poll(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_catalog_detail_poll\0")
+        json_call(crate::bridge::ffi::dusk_catalog_detail_poll)
     }
 
     fn catalog_install(&self) -> bool {
-        type Fn = unsafe extern "C" fn() -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_catalog_install\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_catalog_install() }
     }
 
     fn console_exec(&self, cmd: &str) -> Vec<String> {
-        let value = self.json_call_once_str(b"dusk_console_exec\0", cmd);
+        let value = json_call_once_str(crate::bridge::ffi::dusk_console_exec, cmd);
         value
             .and_then(|v| v.get("lines").and_then(|l| l.as_array()).cloned())
             .map(|arr| {
@@ -663,7 +514,7 @@ impl Core for FfiCore {
     }
 
     fn console_history(&self) -> Vec<String> {
-        let value = self.json_call(b"dusk_console_history\0");
+        let value = json_call(crate::bridge::ffi::dusk_console_history);
         value
             .and_then(|v| v.as_array().cloned())
             .map(|arr| {
@@ -675,8 +526,7 @@ impl Core for FfiCore {
     }
 
     fn logs_tail(&self, count: i32) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(i32, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_logs_tail\0").ok()? };
+        let get = crate::bridge::ffi::dusk_logs_tail;
         let need = unsafe { get(count, std::ptr::null_mut(), 0) } as usize;
         let mut buf = vec![0u8; need + 1];
         let written = unsafe { get(count, buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -685,280 +535,143 @@ impl Core for FfiCore {
     }
 
     fn logs_clear(&self) {
-        self.call_unit(b"dusk_logs_clear\0");
+        unsafe { crate::bridge::ffi::dusk_logs_clear() };
     }
 
     fn saves_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_saves_snapshot\0")
+        crate::saves::snapshot(self)
     }
 
     fn save_delete(&self, name: &str) -> Option<serde_json::Value> {
-        self.json_call_once_str(b"dusk_save_delete\0", name)
+        crate::saves::delete(self, name)
     }
 
     fn save_export(&self, name: &str, include_mods: bool, dest: &str) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, bool, *const u8, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_save_export\0").ok()? };
-        let name = std::ffi::CString::new(name).unwrap_or_default();
-        let dest = std::ffi::CString::new(dest).unwrap_or_default();
-        let mut buf = vec![0u8; 1 << 16];
-        let written = unsafe {
-            get(name.as_ptr() as *const u8, include_mods, dest.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32)
-        } as usize;
-        buf.truncate(written.min(buf.len()));
-        serde_json::from_slice(&buf).ok()
+        crate::saves::export(self, name, include_mods, dest)
     }
 
     fn save_import(&self, name: &str, src: &str, mod_action: i32) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8, i32, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_save_import\0").ok()? };
-        let name = std::ffi::CString::new(name).unwrap_or_default();
-        let src = std::ffi::CString::new(src).unwrap_or_default();
-        let mut buf = vec![0u8; 1 << 16];
-        let written = unsafe {
-            get(name.as_ptr() as *const u8, src.as_ptr() as *const u8, mod_action, buf.as_mut_ptr(), buf.len() as u32)
-        } as usize;
-        buf.truncate(written.min(buf.len()));
-        serde_json::from_slice(&buf).ok()
+        crate::saves::import(self, name, src, mod_action)
     }
 
     fn save_backup_create(&self, name: &str) -> Option<serde_json::Value> {
-        self.json_call_once_str(b"dusk_save_backup_create\0", name)
+        crate::saves::backup_create(self, name)
     }
 
     fn save_backups(&self, name: &str) -> Option<serde_json::Value> {
-        self.json_call_str(b"dusk_save_backups\0", name)
+        crate::saves::backups(self, name)
     }
 
     fn save_backup_restore(&self, name: &str, path: &str) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_save_backup_restore\0").ok()? };
-        let name = std::ffi::CString::new(name).unwrap_or_default();
-        let path = std::ffi::CString::new(path).unwrap_or_default();
-        let mut buf = vec![0u8; 1 << 16];
-        let written = unsafe { get(name.as_ptr() as *const u8, path.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written.min(buf.len()));
-        serde_json::from_slice(&buf).ok()
+        crate::saves::backup_restore(self, name, path)
     }
 
     fn save_backup_delete(&self, name: &str, path: &str) -> Option<serde_json::Value> {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8, *mut u8, u32) -> u32;
-        let get = unsafe { self._library.get::<Fn>(b"dusk_save_backup_delete\0").ok()? };
-        let name = std::ffi::CString::new(name).unwrap_or_default();
-        let path = std::ffi::CString::new(path).unwrap_or_default();
-        let mut buf = vec![0u8; 1 << 16];
-        let written = unsafe { get(name.as_ptr() as *const u8, path.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written.min(buf.len()));
-        serde_json::from_slice(&buf).ok()
+        crate::saves::backup_delete(self, name, path)
     }
 
     fn warp_stages(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_warp_stages\0")
+        json_call(crate::bridge::ffi::dusk_warp_stages)
     }
 
     fn warp_go(&self, file: &str, point: i32, room: i32, layer: i32) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, i32, i32, i32) -> bool;
-        let file = std::ffi::CString::new(file).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(b"dusk_warp_go\0") } {
-            Ok(get) => unsafe { get(file.as_ptr() as *const u8, point, room, layer) },
-            Err(_) => false,
+        let file = cstr(file);
+        unsafe {
+            crate::bridge::ffi::dusk_warp_go(file.as_ptr() as *const u8, point, room, layer)
         }
     }
 
     fn binds_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_binds_snapshot\0")
+        json_call(crate::bridge::ffi::dusk_binds_snapshot)
     }
 
     fn bind_set(&self, port: i32, action: i32, value: i32) -> bool {
-        type Fn = unsafe extern "C" fn(i32, i32, i32) -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_bind_set\0") } {
-            Ok(get) => unsafe { get(port, action, value) },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_bind_set(port, action, value) }
     }
 
     fn bind_clear_port(&self, port: i32) -> bool {
-        type Fn = unsafe extern "C" fn(i32) -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_bind_clear_port\0") } {
-            Ok(get) => unsafe { get(port) },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_bind_clear_port(port) }
     }
 
     fn toasts_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_toasts_snapshot\0")
+        json_call(crate::bridge::ffi::dusk_toasts_snapshot)
     }
 
     fn achievements_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_achievements_snapshot\0")
+        json_call(crate::bridge::ffi::dusk_achievements_snapshot)
     }
 
     fn achievement_clear(&self, key: &str) {
-        let _ = self.call_str(b"dusk_achievement_clear\0", key);
+        let key = cstr(key);
+        let _ = unsafe { crate::bridge::ffi::dusk_achievement_clear(key.as_ptr() as *const u8) };
     }
 
     fn achievements_clear(&self) {
-        self.call_unit(b"dusk_achievements_clear\0");
+        unsafe { crate::bridge::ffi::dusk_achievements_clear() };
     }
 
     fn speedrun_active(&self) -> bool {
-        type Fn = unsafe extern "C" fn() -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_speedrun_active\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_speedrun_active() }
     }
 
     fn reset_game(&self) -> bool {
-        type Fn = unsafe extern "C" fn() -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_reset_game\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_reset_game() }
     }
 
     fn reset_to_prelaunch(&self) {
-        self.call_unit(b"dusk_reset_to_prelaunch\0");
+        unsafe { crate::bridge::ffi::dusk_reset_to_prelaunch() };
     }
 
     fn reset_run(&self) {
-        self.call_unit(b"dusk_reset_run\0");
-    }
-
-    fn prelaunch_try_play(&self) -> i32 {
-        type Fn = unsafe extern "C" fn() -> i32;
-        match unsafe { self._library.get::<Fn>(b"dusk_prelaunch_try_play\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => 0,
-        }
+        let _ = unsafe { crate::bridge::ffi::dusk_reset_run() };
     }
 
     fn quit_game(&self) {
-        self.call_unit(b"dusk_quit_game\0");
+        unsafe { crate::bridge::ffi::dusk_quit_game() };
     }
 
     fn sentry_available(&self) -> bool {
-        type Fn = unsafe extern "C" fn() -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_sentry_available\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => false,
-        }
+        unsafe { crate::bridge::ffi::dusk_sentry_available() }
     }
 
     fn sentry_get(&self) -> i32 {
-        type Fn = unsafe extern "C" fn() -> i32;
-        match unsafe { self._library.get::<Fn>(b"dusk_sentry_get\0") } {
-            Ok(get) => unsafe { get() },
-            Err(_) => -1,
-        }
+        unsafe { crate::bridge::ffi::dusk_sentry_get() }
     }
 
     fn sentry_set(&self, on: bool) {
-        type Fn = unsafe extern "C" fn(bool);
-        if let Ok(get) = unsafe { self._library.get::<Fn>(b"dusk_sentry_set\0") } {
-            unsafe { get(on) };
-        }
+        unsafe { crate::bridge::ffi::dusk_sentry_set(on) };
     }
 
     fn editor_snapshot(&self) -> Option<serde_json::Value> {
-        self.json_call(b"dusk_editor_snapshot\0")
+        crate::editor::snapshot()
     }
 
     fn editor_set_string(&self, key: &str, value: &str) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, *const u8) -> bool;
-        let key = std::ffi::CString::new(key).unwrap_or_default();
-        let value = std::ffi::CString::new(value).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_set_string\0") } {
-            Ok(get) => unsafe { get(key.as_ptr() as *const u8, value.as_ptr() as *const u8) },
-            Err(_) => false,
-        }
+        crate::editor::set_string(key, value)
     }
 
     fn editor_set_number(&self, key: &str, value: i64) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, i64) -> bool;
-        let key = std::ffi::CString::new(key).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_set_number\0") } {
-            Ok(get) => unsafe { get(key.as_ptr() as *const u8, value) },
-            Err(_) => false,
-        }
+        crate::editor::set_number(key, value)
     }
 
     fn editor_set_bool(&self, key: &str, value: bool) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, bool) -> bool;
-        let key = std::ffi::CString::new(key).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_set_bool\0") } {
-            Ok(get) => unsafe { get(key.as_ptr() as *const u8, value) },
-            Err(_) => false,
-        }
+        crate::editor::set_bool(key, value)
     }
 
     fn editor_toggle_group(&self, group: &str, index: i32, on: bool) -> bool {
-        type Fn = unsafe extern "C" fn(*const u8, i32, bool) -> bool;
-        let group = std::ffi::CString::new(group).unwrap_or_default();
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_toggle_group\0") } {
-            Ok(get) => unsafe { get(group.as_ptr() as *const u8, index, on) },
-            Err(_) => false,
-        }
+        crate::editor::toggle_group(group, index, on)
     }
 
     fn editor_item_bit(&self, item_id: i32, on: bool) -> bool {
-        type Fn = unsafe extern "C" fn(i32, bool) -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_item_bit\0") } {
-            Ok(get) => unsafe { get(item_id, on) },
-            Err(_) => false,
-        }
+        crate::editor::item_bit(item_id, on)
     }
 
     fn editor_items_all(&self, owned: bool) {
-        type Fn = unsafe extern "C" fn(bool);
-        if let Ok(get) = unsafe { self._library.get::<Fn>(b"dusk_editor_items_all\0") } {
-            unsafe { get(owned) };
-        }
+        crate::editor::items_all(owned);
     }
 
     fn editor_bug_toggle(&self, species: i32, field: i32, on: bool) -> bool {
-        type Fn = unsafe extern "C" fn(i32, i32, bool) -> bool;
-        match unsafe { self._library.get::<Fn>(b"dusk_editor_bug_toggle\0") } {
-            Ok(get) => unsafe { get(species, field, on) },
-            Err(_) => false,
-        }
-    }
-
-    fn call_unit_str(&self, sym: &[u8], arg: &str) {
-        type Fn = unsafe extern "C" fn(*const u8);
-        let arg = std::ffi::CString::new(arg).unwrap_or_default();
-        if let Ok(get) = unsafe { self._library.get::<Fn>(sym) } {
-            unsafe { get(arg.as_ptr() as *const u8) };
-        }
-    }
-
-    fn finished(&self) -> bool {
-        unsafe {
-            let finished = self._library.get::<unsafe extern "C" fn() -> bool>(
-                b"dusk_core_finished\0",
-            ).unwrap();
-            finished()
-        }
-    }
-
-    fn touch(&self, id: u64, phase: u32, x: f32, y: f32) {
-        unsafe {
-            let send = self._library.get::<unsafe extern "C" fn(u64, u32, f32, f32)>(
-                b"dusk_host_touch\0",
-            ).unwrap();
-            send(id, phase, x, y);
-        }
-    }
-
-    fn toggle_menu(&self) {
-        unsafe {
-            let send = self._library.get::<unsafe extern "C" fn(u32, u32)>(
-                b"dusk_host_push_key\0",
-            ).unwrap();
-            const SDL_SCANCODE_F1: u32 = 58;
-            send(SDL_SCANCODE_F1, 1);
-            send(SDL_SCANCODE_F1, 0);
-        }
+        crate::editor::bug_toggle(species, field, on)
     }
 }
 
@@ -968,6 +681,6 @@ pub fn default_core() -> MockCore {
 }
 
 #[cfg(feature = "real-core")]
-pub fn default_core() -> FfiCore {
-    FfiCore::load()
+pub fn default_core() -> LinkedCore {
+    LinkedCore::new()
 }

@@ -101,3 +101,46 @@ void clear() {
 }
 
 }  // namespace dusk::mods::log
+
+#include <nlohmann/json.hpp>
+
+namespace dusk::mods::log {
+namespace {
+
+uint32_t dusk_copy_json_text_log(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+}  // namespace
+
+extern "C" uint32_t dusk_logs_tail(int32_t count, char* buf, uint32_t cap) {
+    std::vector<dusk::mods::log::Line> lines;
+    const auto range = dusk::mods::log::copy_since(0, lines);
+    (void)range;
+    const auto ids = dusk::mods::log::ids();
+    if (count > 0 && lines.size() > static_cast<size_t>(count)) {
+        lines.erase(lines.begin(), lines.begin() + (lines.size() - static_cast<size_t>(count)));
+    }
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto& line : lines) {
+        out.push_back({
+            {"seq", line.seq},
+            {"timeMs", line.timeMs},
+            {"level", static_cast<int>(line.level)},
+            {"mod", line.modIndex < ids.size() ? ids[line.modIndex] : std::string()},
+            {"message", line.message},
+        });
+    }
+    return dusk_copy_json_text_log(out.dump(), buf, cap);
+}
+
+extern "C" void dusk_logs_clear() {
+    dusk::mods::log::clear();
+}
+
+}  // namespace dusk::mods::log

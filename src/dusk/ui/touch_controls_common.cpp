@@ -357,3 +357,98 @@ void apply_control_dock_classes(Rml::Element* element, ControlAnchor anchor) noe
 }
 
 }  // namespace dusk::ui
+
+#include "dusk/config.hpp"
+#include "dusk/ui/touch_snapshot.h"
+#include "dusk/settings.h"
+
+namespace dusk::ui {
+namespace {
+
+ControlLayout g_touchWorkingLayout{};
+bool g_touchWorkingActive = false;
+
+}  // namespace
+
+extern "C" void dusk_core_touch_layout_begin() {
+    g_touchWorkingLayout = dusk::getSettings().game.touchControlsLayout.getValue();
+    g_touchWorkingLayout.version = dusk::ui::ControlLayout::Version;
+    g_touchWorkingActive = true;
+}
+
+extern "C" uint32_t dusk_core_touch_layout_get_all(
+    dusk::ui::TouchLayoutEntry* out, uint32_t cap) {
+    const auto& layout = g_touchWorkingActive
+        ? g_touchWorkingLayout
+        : dusk::getSettings().game.touchControlsLayout.getValue();
+    uint32_t count = 0;
+    for (const auto& info : dusk::ui::touch_layout_controls()) {
+        if (out != nullptr && count < cap) {
+            auto props = info.props;
+            if (const auto iter = layout.controls.find(info.layoutId);
+                iter != layout.controls.end())
+            {
+                props = iter->second;
+            }
+            auto& entry = out[count];
+            entry = {};
+            std::snprintf(entry.id, sizeof(entry.id), "%s", std::string(info.layoutId).c_str());
+            entry.x = props.x;
+            entry.y = props.y;
+            entry.w = props.w;
+            entry.h = props.h;
+            entry.scale = props.scale;
+            entry.anchor = static_cast<int32_t>(props.anchor);
+            entry.control = info.hasControl ? static_cast<int32_t>(info.control) : -1;
+            entry.has_control = info.hasControl ? 1 : 0;
+        }
+        ++count;
+    }
+    return count;
+}
+
+extern "C" bool dusk_core_touch_layout_set(
+    uint32_t index, float x, float y, float w, float h, float scale, int32_t anchor) {
+    if (!g_touchWorkingActive) {
+        return false;
+    }
+    const auto controls = dusk::ui::touch_layout_controls();
+    if (index >= controls.size()) {
+        return false;
+    }
+    dusk::ui::ControlProps props;
+    props.x = x;
+    props.y = y;
+    props.w = std::max(w, 1.0f);
+    props.h = std::max(h, 1.0f);
+    props.scale = std::max(scale, 0.25f);
+    props.anchor = static_cast<dusk::ui::ControlAnchor>(anchor);
+    g_touchWorkingLayout.controls[std::string(controls[index].layoutId)] = props;
+    g_touchWorkingLayout.version = dusk::ui::ControlLayout::Version;
+    return true;
+}
+
+extern "C" void dusk_core_touch_layout_commit() {
+    if (!g_touchWorkingActive) {
+        return;
+    }
+    g_touchWorkingLayout.version = dusk::ui::ControlLayout::Version;
+    dusk::getSettings().game.touchControlsLayout.setValue(g_touchWorkingLayout);
+    dusk::config::save();
+    g_touchWorkingActive = false;
+}
+
+extern "C" void dusk_core_touch_layout_cancel() {
+    g_touchWorkingActive = false;
+}
+
+extern "C" bool dusk_core_touch_layout_reset_working() {
+    if (!g_touchWorkingActive) {
+        return false;
+    }
+    g_touchWorkingLayout = dusk::ui::ControlLayout{};
+    g_touchWorkingLayout.version = dusk::ui::ControlLayout::Version;
+    return true;
+}
+
+}  // namespace dusk::ui

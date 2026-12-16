@@ -29,3 +29,7 @@ void update_frame_rate_preference() {
 }
 
 }  // namespace dusk::presentation
+
+extern "C" float dusk_core_preferred_frame_rate() {
+    return dusk::presentation::preferred_frame_rate();
+}

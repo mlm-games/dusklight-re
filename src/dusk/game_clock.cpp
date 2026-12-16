@@ -30,7 +30,7 @@ bool s_previousTimeStopped = false;
 constexpr game_clock::duration kSimPeriodDuration =
     std::chrono::duration_cast<game_clock::duration>(std::chrono::duration<float>(kSimPeriod));
 constexpr native_clock::duration kAbnormalGapResetThreshold = std::chrono::milliseconds(250);
-constexpr int kMaxRecoveryTicks = 16;
+constexpr int kMaxRecoveryTicks = 6;
 constexpr int kMaxSimTicksPerFrame = static_cast<int>(aurora::time::kMaximumTimeScale) * 4;
 
 float ui_dt() {

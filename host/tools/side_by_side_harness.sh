@@ -6,7 +6,7 @@ DISPLAY_NUM=:99
 DISC=${DUSK_DISC_PATH:-$HOME/Downloads/tp_extract/Legend of Zelda, The - Twilight Princess (Europe, Australia) (En,Fr,De,Es,It).rvz}
 ORIGINAL=${1:-/tmp/opencode/dusk-build/dusklight}
 HOST=${2:-/home/ymsr/Documents/Games/repame/dusklight-re/host/target/debug/dusklight-host}
-CORE=${3:-/tmp/opencode/dusk-build/libdusk_core_bridge.so}
+CORE=${3:-/tmp/opencode/dusk-build/libdusklight_game.so}
 mkdir -p "$ROOT"
 
 stop_all() {
@@ -25,7 +25,7 @@ env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=$DISPLAY_NUM \
 ORIGINAL_PID=$!
 
 env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=$DISPLAY_NUM \
-  DUSK_HOST_HIDDEN=1 DUSK_SCREEN=game DUSK_CORE_LIB="$CORE" DUSK_DISC_PATH="$DISC" \
+  DUSK_HOST_HIDDEN=1 DUSK_SCREEN=game DUSK_DISC_PATH="$DISC" \
   DUSK_WINDOW_WIDTH=1280 DUSK_WINDOW_HEIGHT=720 \
   "$HOST" > "$ROOT/host.log" 2>&1 &
 HOST_PID=$!

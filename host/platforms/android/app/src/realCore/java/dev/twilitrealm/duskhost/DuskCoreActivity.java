@@ -82,7 +82,7 @@ public final class DuskCoreActivity extends DuskHostActivity {
     @Override
     protected void onCreate(Bundle state) {
         System.loadLibrary("main");
-        System.loadLibrary("dusk_core_bridge");
+        System.loadLibrary("dusklight_game");
         SDL.setupJNI();
         SDL.initialize();
         SDL.setContext(this);

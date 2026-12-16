@@ -65,7 +65,7 @@ pub fn desired_scale(mode: u8, screen_h: u32) -> u32 {
             if screen_h == 0 {
                 1
             } else {
-                ((screen_h as f32) / 528.0).round().clamp(1.0, 4.0) as u32
+                ((screen_h as f32) / 1080.0).round().clamp(1.0, 4.0) as u32
             }
         }
     }

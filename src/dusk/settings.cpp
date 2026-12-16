@@ -7,6 +7,14 @@
 
 #include <aurora/aurora.h>
 #include <dolphin/vi.h>
+#include "dusk/audio/DuskAudioSystem.h"
+#include "dusk/discord_presence.hpp"
+#include "dusk/livesplit.h"
+#include "dusk/presentation.hpp"
+#include "dusk/speedrun.h"
+#include "dusk/version.hpp"
+#include <nlohmann/json.hpp>
+#include <m_Do/m_Do_graphic.h>
 
 namespace dusk {
 
@@ -470,3 +478,102 @@ TransientSettings& getTransientSettings() {
 }
 
 }
+
+namespace dusk {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+}  // namespace
+
+extern "C" uint32_t dusk_settings_snapshot(char* buf, uint32_t cap) {
+    nlohmann::json out = nlohmann::json::object();
+    dusk::config::EnumerateRegistered([&out](dusk::config::ConfigVarBase& var) {
+        const std::string name = var.getName();
+        if (name == "game.touchControlsLayout") {
+            return;
+        }
+        out[name] = var.getImpl()->dumpToJson(var);
+    });
+    return dusk_copy_json_text(out.dump(), buf, cap);
+}
+
+extern "C" bool dusk_settings_set(const char* name, const char* json_text) {
+    if (name == nullptr || json_text == nullptr) {
+        return false;
+    }
+    auto* var = dusk::config::GetConfigVar(name);
+    if (var == nullptr) {
+        return false;
+    }
+    try {
+        var->getImpl()->loadFromJson(*var, nlohmann::json::parse(json_text));
+    } catch (...) {
+        return false;
+    }
+    auto& s = dusk::getSettings();
+    const std::string key = name;
+    if (key == "video.enableFullscreen") {
+        VISetWindowFullscreen(s.video.enableFullscreen.getValue());
+    } else if (key == "video.lockAspectRatio") {
+        AuroraSetViewportPolicy(s.video.lockAspectRatio.getValue() ? AURORA_VIEWPORT_FIT
+                                                                    : AURORA_VIEWPORT_STRETCH);
+    } else if (key == "game.internalResolutionScale") {
+        dusk::applyInternalResolutionScale(s.game.internalResolutionScale.getValue());
+    } else if (key == "game.resampler") {
+        dusk::applyResampler(s.game.resampler.getValue());
+    } else if (key == "audio.masterVolume") {
+        dusk::audio::SetMasterVolume(
+            dusk::audio::MasterVolumeToLinear(s.audio.masterVolume.getValue() / 100.0f));
+    } else if (key == "audio.enableReverb") {
+        dusk::audio::SetEnableReverb(s.audio.enableReverb.getValue());
+    } else if (key == "audio.outputMode") {
+        dusk::audio::Reinitialize();
+    } else if (key == "game.allowBackgroundInput") {
+        aurora_set_background_input(s.game.allowBackgroundInput.getValue());
+    } else if (key == "game.enableFrameInterpolation" || key == "video.maxFrameRate") {
+        dusk::presentation::update_frame_rate_preference();
+    } else if (key == "game.speedrunMode") {
+        if (s.game.speedrunMode.getValue()) {
+            dusk::speedrun::registerSpeedrunGameMode();
+        } else {
+            dusk::speedrun::unregisterSpeedrunGameMode();
+        }
+    } else if (key == "game.liveSplitEnabled") {
+        if (s.game.liveSplitEnabled.getValue()) {
+            dusk::speedrun::connectLiveSplit();
+        } else {
+            dusk::speedrun::disconnectLiveSplit();
+        }
+    }
+#if BOREALIS_HAS_DISCORD
+    else if (key == "game.enableDiscordPresence") {
+        if (s.game.enableDiscordPresence.getValue()) {
+            dusk::discord::initialize();
+        } else {
+            dusk::discord::shutdown();
+        }
+    }
+#endif
+    dusk::config::save();
+    return true;
+}
+
+extern "C" void dusk_settings_save() {
+    dusk::config::save();
+}
+
+extern "C" void dusk_restore_window_size() {
+    VISetWindowFullscreen(false);
+    VISetWindowSize(FB_WIDTH * 2, FB_HEIGHT * 2);
+    VICenterWindow();
+}
+
+}  // namespace dusk

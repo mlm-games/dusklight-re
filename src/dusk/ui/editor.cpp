@@ -1986,3 +1986,22 @@ std::vector<std::pair<int, std::string>> editor_all_items() {
 }
 
 }  // namespace dusk::ui
+
+namespace dusk::ui {
+
+extern "C" uint32_t dusk_editor_stage_label(const char* file, bool internal, char* buf, uint32_t cap) {
+    const std::string label = stage_label_for_file(file != nullptr ? file : "", internal);
+    const auto size = static_cast<uint32_t>(label.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, label.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+extern "C" void dusk_editor_set_clothes(uint8_t value) {
+    dMeter2Info_setCloth(value, false);
+    daPy_getPlayerActorClass()->setClothesChange(0);
+}
+
+}  // namespace dusk::ui

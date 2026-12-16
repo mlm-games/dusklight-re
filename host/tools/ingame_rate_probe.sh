@@ -15,7 +15,7 @@ env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=$DISPLAY_NUM LD_LIBRARY_PATH=
   --cvar video.lastWindowHeight=720 > "$ROOT/original.log" 2>&1 &
 ORIGINAL_PID=$!
 env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=$DISPLAY_NUM DUSK_CORE_HIDDEN=1 DUSK_CORE_BACKEND=null \
-  DUSK_DISC_PATH="$DISC" DUSK_CORE_LIB="$TOOLS/../../build/paired-linux/libdusk_core_bridge.so" \
+  DUSK_DISC_PATH="$DISC" \
   DUSK_RATE_LOG="$ROOT/host-rate.log" DUSK_SCREEN=prelaunch DUSK_VERSION=UNKNOWN-VERSION \
   DUSK_UPDATE_STATE=failed DUSK_DISC_STATUS=none \
   "$TOOLS/../target-real/debug/dusklight-host" > "$ROOT/host.log" 2>&1 &

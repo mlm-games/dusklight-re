@@ -151,3 +151,64 @@ int getActionBindButton(ActionBinds action, u32 port) {
     return (*getActionBinds()[action].configVars)[port];
 }
 }
+
+#include "dusk/config.hpp"
+
+#include <nlohmann/json.hpp>
+
+namespace dusk {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+}  // namespace
+
+extern "C" uint32_t dusk_binds_snapshot(char* buf, uint32_t cap) {
+    static const char* kActionNames[] = {
+        "First Person Camera", "Call Midna", "Open Map Screen",
+        "Toggle Minimap",     "Open Dusklight Menu", "Turbo Speed Button",
+    };
+    nlohmann::json actions = nlohmann::json::array();
+    auto& binds = dusk::getActionBinds();
+    for (int index = 0; index < static_cast<int>(dusk::ActionBinds::COUNT); ++index) {
+        const auto action = static_cast<dusk::ActionBinds>(index);
+        nlohmann::json ports = nlohmann::json::array();
+        const auto it = binds.find(action);
+        if (it != binds.end() && it->second.configVars != nullptr) {
+            for (const auto& var : *it->second.configVars) {
+                ports.push_back(var.getValue());
+            }
+        }
+        actions.push_back({{"name", kActionNames[index]}, {"ports", ports}});
+    }
+    return dusk_copy_json_text(actions.dump(), buf, cap);
+}
+
+extern "C" bool dusk_bind_set(int32_t port, int32_t action, int32_t value) {
+    auto& binds = dusk::getActionBinds();
+    const auto it = binds.find(static_cast<dusk::ActionBinds>(action));
+    if (it == binds.end() || it->second.configVars == nullptr || port < 0 || port >= 4) {
+        return false;
+    }
+    (*it->second.configVars)[static_cast<size_t>(port)].setValue(value);
+    dusk::config::save();
+    return true;
+}
+
+extern "C" bool dusk_bind_clear_port(int32_t port) {
+    if (port < 0 || port >= 4) {
+        return false;
+    }
+    dusk::config::ClearAllActionBindings(port);
+    dusk::config::save();
+    return true;
+}
+
+}  // namespace dusk

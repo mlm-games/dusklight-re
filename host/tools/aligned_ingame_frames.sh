@@ -24,7 +24,6 @@ record() {
   if [[ $name == host ]]; then
     core_env=(DUSK_CORE_HIDDEN=1 DUSK_CORE_BACKEND=vulkan DUSK_DISC_PATH="$DISC"
       DUSK_CORE_RATE_LOG="$rate_log"
-      DUSK_CORE_LIB=$TOOLS/../../build/paired-linux/libdusk_core_bridge.so)
     rate_log="$ROOT/$name-repose-rate.log"
   fi
   local start_ns

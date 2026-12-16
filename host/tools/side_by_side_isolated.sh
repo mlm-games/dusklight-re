@@ -3,7 +3,7 @@ set -uo pipefail
 ROOT=/tmp/opencode/dusk-side-by-side
 ORIGINAL=/tmp/opencode/dusk-build/dusklight
 HOST=/home/ymsr/Documents/Games/repame/dusklight-re/host/target/debug/dusklight-host
-CORE=/tmp/opencode/dusk-build/libdusk_core_bridge.so
+CORE=/tmp/opencode/dusk-build/libdusklight_game.so
 mkdir -p "$ROOT"
 rm -f "$ROOT/original.ppm" "$ROOT/original.png" "$ROOT/host.png"
 for p in $(pgrep -f "^$ORIGINAL$" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
@@ -13,7 +13,7 @@ sleep 1
 env -u WAYLAND_DISPLAY DISPLAY=:0 DUSK_HOST_HIDDEN=1 DUSK_CAPTURE_PPM="$ROOT/original.ppm" \
   "$ORIGINAL" > "$ROOT/original.log" 2>&1 &
 ORIGINAL_PID=$!
-env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=:97 DUSK_CORE_LIB="$CORE" \
+env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=:97 \
   DUSK_SCREEN=prelaunch DUSK_VERSION= DUSK_UPDATE_STATE=failed DUSK_DISC_STATUS=none \
   DUSK_WINDOW_WIDTH=1280 DUSK_WINDOW_HEIGHT=720 \
   "$HOST" > "$ROOT/host.log" 2>&1 &

@@ -17,6 +17,11 @@ use web_time::Instant;
 
 mod abi;
 mod assets;
+#[cfg(feature = "real-core")]
+mod bridge;
+mod editor;
+mod editor_items;
+mod saves;
 mod audio;
 mod core;
 mod disc;

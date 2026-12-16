@@ -18,6 +18,10 @@
 #include "settings.hpp"
 
 #include <SDL3/SDL_error.h>
+#include <fmt/format.h>
+#include <nlohmann/json.hpp>
+#include <mutex>
+#include <thread>
 #include <SDL3/SDL_misc.h>
 #include <aurora/lib/window.hpp>
 #include <borealis/file_select.hpp>
@@ -1199,6 +1203,277 @@ bool Prelaunch::handle_nav_command(Rml::Event& event, NavCommand cmd) {
         i += direction;
     }
     return false;
+}
+
+}  // namespace dusk::ui
+
+namespace dusk::ui {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+std::thread g_discVerifyThread;
+std::mutex g_discVerifyMutex;
+bool g_discVerifyReady = false;
+std::string g_discVerifyPath;
+dusk::iso::DiscInfo g_discVerifyInfo{};
+dusk::iso::ValidationError g_discVerifyValidation = dusk::iso::ValidationError::Unknown;
+
+const char* dusk_disc_error_msg(dusk::iso::ValidationError error) {
+    switch (error) {
+    case dusk::iso::ValidationError::IOError:
+        return "Unable to read the selected file.";
+    case dusk::iso::ValidationError::InvalidImage:
+        return "The selected file is not a valid disc image.";
+    case dusk::iso::ValidationError::WrongGame:
+        return "The selected game is not supported by Dusklight.";
+    case dusk::iso::ValidationError::WrongVersion:
+        return "Dusklight does not currently support the Wii's Korean version.";
+    case dusk::iso::ValidationError::Canceled:
+        return "Disc verification was canceled. Dusklight cannot guarantee the selected disc "
+               "image is compatible.";
+    case dusk::iso::ValidationError::HashMismatch:
+        return "The selected disc image did not pass hash verification. It may be corrupt or "
+               "modified.";
+    case dusk::iso::ValidationError::Success:
+        return "The selected disc image is valid.";
+    default:
+        return "The selected disc image could not be validated.";
+    }
+}
+
+dusk::DiscVerificationState dusk_verification_to_config(dusk::iso::ValidationError validation) {
+    switch (validation) {
+    case dusk::iso::ValidationError::Success:
+        return dusk::DiscVerificationState::Success;
+    case dusk::iso::ValidationError::HashMismatch:
+        return dusk::DiscVerificationState::HashMismatch;
+    default:
+        return dusk::DiscVerificationState::Unknown;
+    }
+}
+
+}  // namespace
+
+extern "C" void dusk_prelaunch_apply_disc_result() {
+    std::string path;
+    dusk::iso::DiscInfo info{};
+    dusk::iso::ValidationError validation = dusk::iso::ValidationError::Unknown;
+    {
+        std::lock_guard<std::mutex> lock(g_discVerifyMutex);
+        if (!g_discVerifyReady) {
+            return;
+        }
+        g_discVerifyReady = false;
+        path = g_discVerifyPath;
+        info = g_discVerifyInfo;
+        validation = g_discVerifyValidation;
+    }
+    auto& state = dusk::ui::prelaunch_state();
+    if (validation == dusk::iso::ValidationError::HashMismatch ||
+        validation == dusk::iso::ValidationError::Canceled)
+    {
+        state.pendingDiscPath = path;
+        state.pendingDiscInfo = info;
+        state.pendingDiscValidation = validation;
+        state.errorString = dusk_disc_error_msg(validation);
+        return;
+    }
+    if (validation == dusk::iso::ValidationError::Success) {
+        state.configuredDiscPath = path;
+        state.configuredDiscCanLaunch = true;
+        state.configuredDiscInfo = info;
+        state.configuredDiscValidation = validation;
+        if (state.activeDiscPath.empty() || path == state.activeDiscPath) {
+            state.activeDiscPath = path;
+            state.activeDiscInfo = info;
+        }
+        const auto previousPath = dusk::getSettings().backend.isoPath.getValue();
+        const auto previousVerification = dusk::getSettings().backend.isoVerification.getValue();
+        const auto verification = dusk_verification_to_config(validation);
+        dusk::getSettings().backend.isoPath.setValue(path);
+        dusk::getSettings().backend.isoVerification.setValue(verification);
+        dusk::config::save();
+        if (previousPath != path || previousVerification != verification) {
+            dusk::iso::log_verification_state(path, verification);
+        }
+        state.errorString.clear();
+        state.pendingDiscPath.clear();
+        state.pendingDiscInfo = {};
+        state.pendingDiscValidation = dusk::iso::ValidationError::Unknown;
+        dusk::ui::refresh_configured_disc_state();
+        return;
+    }
+    state.pendingDiscPath.clear();
+    state.pendingDiscInfo = {};
+    state.pendingDiscValidation = dusk::iso::ValidationError::Unknown;
+    state.errorString = dusk_disc_error_msg(validation);
+}
+
+extern "C" uint32_t dusk_prelaunch_info(char* buf, uint32_t cap) {
+    const auto& state = dusk::ui::prelaunch_state();
+    const auto region_name = [](dusk::iso::Region region) {
+        switch (region) {
+        case dusk::iso::Region::NorthAmerica:
+            return "USA";
+        case dusk::iso::Region::Japan:
+            return "JPN";
+        case dusk::iso::Region::Europe:
+            return "EUR";
+        case dusk::iso::Region::Korea:
+            return "KOR";
+        default:
+            return "Unknown";
+        }
+    };
+    nlohmann::json modes = nlohmann::json::array();
+    const auto& registered = dusk::gamemode::getGameModeManager().getRegisteredGameModes();
+    std::vector<const dusk::gamemode::GameMode*> ordered;
+    if (const auto it = registered.find(dusk::gamemode::kVanillaGameModeId);
+        it != registered.end())
+    {
+        ordered.push_back(&it->second);
+    }
+    for (const auto& [id, mode] : registered) {
+        if (id != dusk::gamemode::kVanillaGameModeId) {
+            ordered.push_back(&mode);
+        }
+    }
+    std::string current_mode;
+    if (const auto* current = dusk::gamemode::getGameModeManager().getCurrentGameMode()) {
+        current_mode = current->getId();
+    }
+    for (const auto* mode : ordered) {
+        modes.push_back(
+            {{"id", mode->getId()}, {"name", mode->getFullName()}, {"saveName", mode->getSaveName()}});
+    }
+    nlohmann::json out{
+        {"configuredDiscPath", state.configuredDiscPath},
+        {"configuredDiscCanLaunch", state.configuredDiscCanLaunch},
+        {"validation", static_cast<int>(state.configuredDiscValidation)},
+        {"activeDiscPath", state.activeDiscPath},
+        {"discChanged", !state.activeDiscPath.empty() && state.configuredDiscPath != state.activeDiscPath},
+        {"restartPending", dusk::ui::is_restart_pending()},
+        {"errorString", state.errorString},
+        {"pendingDiscPath", state.pendingDiscPath},
+        {"pendingValidation", static_cast<int>(state.pendingDiscValidation)},
+        {"languageNotice", state.pendingLanguageUnavailableNotice},
+        {"currentMode", current_mode},
+        {"modes", modes},
+        {"canCycleModes", !state.activeDiscPath.empty() && registered.size() > 1},
+        {"modsInitialized", dusk::mods::ModLoader::instance().initialized()},
+    };
+    const auto& info = state.configuredDiscInfo;
+    out["discDetail"] = fmt::format("{} • {} Rev. {}", info.gameId, region_name(info.region), info.revision);
+    out["langUnavailable"] = dusk::language::language_name(state.unavailableLanguage);
+    out["langCurrent"] = dusk::language::language_name(dusk::getSettings().game.language.getValue());
+    out["discGameId"] = info.gameId;
+    return dusk_copy_json_text(out.dump(), buf, cap);
+}
+
+extern "C" bool dusk_prelaunch_set_disc(const char* path) {
+    if (path == nullptr) {
+        return false;
+    }
+    if (g_discVerifyThread.joinable()) {
+        g_discVerifyThread.join();
+    }
+    const std::string disc_path = path;
+    g_discVerifyThread = std::thread([disc_path] {
+        dusk::iso::DiscInfo info{};
+        dusk::iso::VerificationStatus status;
+        dusk::iso::ValidationError validation = dusk::iso::ValidationError::Unknown;
+        try {
+            validation = dusk::iso::validate(disc_path.c_str(), status, info);
+        } catch (...) {
+            validation = dusk::iso::ValidationError::Unknown;
+        }
+        std::lock_guard<std::mutex> lock(g_discVerifyMutex);
+        g_discVerifyPath = disc_path;
+        g_discVerifyInfo = info;
+        g_discVerifyValidation = validation;
+        g_discVerifyReady = true;
+    });
+    return true;
+}
+
+extern "C" bool dusk_prelaunch_cycle_mode(int32_t delta) {
+    const auto& registered = dusk::gamemode::getGameModeManager().getRegisteredGameModes();
+    if (registered.size() <= 1) {
+        return false;
+    }
+    std::vector<std::string> order;
+    if (registered.contains(dusk::gamemode::kVanillaGameModeId)) {
+        order.push_back(dusk::gamemode::kVanillaGameModeId);
+    }
+    for (const auto& [id, mode] : registered) {
+        if (id != dusk::gamemode::kVanillaGameModeId) {
+            order.push_back(id);
+        }
+    }
+    const auto* current = dusk::gamemode::getGameModeManager().getCurrentGameMode();
+    const std::string current_id =
+        current != nullptr ? current->getId() : dusk::gamemode::kVanillaGameModeId;
+    size_t index = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] == current_id) {
+            index = i;
+            break;
+        }
+    }
+    const auto next = (static_cast<int32_t>(index) + delta) % static_cast<int32_t>(order.size());
+    const auto wrapped = next < 0 ? next + static_cast<int32_t>(order.size()) : next;
+    return dusk::gamemode::getGameModeManager().setCurrentGameMode(order[static_cast<size_t>(wrapped)]);
+}
+
+extern "C" int32_t dusk_prelaunch_try_play() {
+    const auto& state = dusk::ui::prelaunch_state();
+    if (state.activeDiscPath.empty()) {
+        return 0;
+    }
+    if (const auto* gameMode = dusk::gamemode::getGameModeManager().getCurrentGameMode();
+        gameMode != nullptr && !gameMode->invokeOnPlayFunction())
+    {
+        dusk::gamemode::getGameModeManager().setCurrentGameMode(dusk::gamemode::kVanillaGameModeId);
+        return 2;
+    }
+    return 1;
+}
+
+extern "C" bool dusk_prelaunch_confirm_mismatch() {
+    auto& state = dusk::ui::prelaunch_state();
+    if (state.pendingDiscPath.empty()) {
+        return false;
+    }
+    const std::string path = state.pendingDiscPath;
+    const auto info = state.pendingDiscInfo;
+    const auto validation = state.pendingDiscValidation;
+    state.pendingDiscPath.clear();
+    state.pendingDiscInfo = {};
+    state.pendingDiscValidation = dusk::iso::ValidationError::Unknown;
+    state.errorString.clear();
+    state.configuredDiscPath = path;
+    state.configuredDiscCanLaunch = true;
+    state.configuredDiscInfo = info;
+    state.configuredDiscValidation = validation;
+    if (state.activeDiscPath.empty() || path == state.activeDiscPath) {
+        state.activeDiscPath = path;
+        state.activeDiscInfo = info;
+    }
+    dusk::getSettings().backend.isoPath.setValue(path);
+    dusk::getSettings().backend.isoVerification.setValue(
+        validation == dusk::iso::ValidationError::Success ? dusk::DiscVerificationState::Success
+                                                           : dusk::DiscVerificationState::HashMismatch);
+    dusk::config::save();
+    dusk::ui::refresh_configured_disc_state();
+    return true;
 }
 
 }  // namespace dusk::ui

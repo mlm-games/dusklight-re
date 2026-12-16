@@ -196,3 +196,7 @@ std::string abbreviated_path_string(const std::filesystem::path& path) {
 }
 
 }  // namespace dusk::data
+
+extern "C" bool dusk_open_data_path() {
+    return dusk::data::open_data_path();
+}

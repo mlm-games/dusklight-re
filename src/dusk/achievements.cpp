@@ -1326,3 +1326,50 @@ void AchievementSystem::tick() {
 }
 
 } // namespace dusk
+
+#include <nlohmann/json.hpp>
+
+namespace dusk {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+}  // namespace
+
+extern "C" uint32_t dusk_achievements_snapshot(char* buf, uint32_t cap) {
+    nlohmann::json items = nlohmann::json::array();
+    for (const auto& achievement : dusk::AchievementSystem::get().getAchievements()) {
+        items.push_back({
+            {"key", achievement.key != nullptr ? achievement.key : ""},
+            {"name", achievement.name != nullptr ? achievement.name : ""},
+            {"description", achievement.description != nullptr ? achievement.description : ""},
+            {"category", static_cast<int>(achievement.category)},
+            {"goal", achievement.goal},
+            {"progress", achievement.progress},
+            {"unlocked", achievement.unlocked},
+            {"isCounter", achievement.isCounter},
+        });
+    }
+    return dusk_copy_json_text(items.dump(), buf, cap);
+}
+
+extern "C" bool dusk_achievement_clear(const char* key) {
+    if (key == nullptr) {
+        return false;
+    }
+    dusk::AchievementSystem::get().clearOne(key);
+    return true;
+}
+
+extern "C" void dusk_achievements_clear() {
+    dusk::AchievementSystem::get().clearAll();
+}
+
+}  // namespace dusk

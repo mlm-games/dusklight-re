@@ -7,11 +7,105 @@ use crate::abi::{
 };
 
 fn axis_i8(value: f32) -> i8 {
-    (value.clamp(-1.0, 1.0) * 127.0).round() as i8
+    console_input::axis_f32_to_i8(value)
 }
 
 fn trigger_u8(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    console_input::trigger_f32_to_u8(value)
+}
+
+fn host_to_pad(input: &HostInput) -> console_input::PadStatus {
+    let mut pad = console_input::PadStatus {
+        stick_x: input.stick_x,
+        stick_y: input.stick_y,
+        substick_x: input.cstick_x,
+        substick_y: input.cstick_y,
+        trigger_left: input.trigger_l,
+        trigger_right: input.trigger_r,
+        ..console_input::PadStatus::default()
+    };
+    if input.buttons & BUTTON_A != 0 {
+        pad.button |= console_input::BUTTON_A;
+    }
+    if input.buttons & BUTTON_B != 0 {
+        pad.button |= console_input::BUTTON_B;
+    }
+    if input.buttons & BUTTON_X != 0 {
+        pad.button |= console_input::BUTTON_X;
+    }
+    if input.buttons & BUTTON_Y != 0 {
+        pad.button |= console_input::BUTTON_Y;
+    }
+    if input.buttons & BUTTON_START != 0 {
+        pad.button |= console_input::BUTTON_START;
+    }
+    if input.buttons & BUTTON_Z != 0 {
+        pad.button |= console_input::TRIGGER_Z;
+    }
+    if input.buttons & BUTTON_L != 0 {
+        pad.button |= console_input::TRIGGER_L;
+    }
+    if input.buttons & BUTTON_R != 0 {
+        pad.button |= console_input::TRIGGER_R;
+    }
+    if input.buttons & BUTTON_DUP != 0 {
+        pad.button |= console_input::BUTTON_UP;
+    }
+    if input.buttons & BUTTON_DDOWN != 0 {
+        pad.button |= console_input::BUTTON_DOWN;
+    }
+    if input.buttons & BUTTON_DLEFT != 0 {
+        pad.button |= console_input::BUTTON_LEFT;
+    }
+    if input.buttons & BUTTON_DRIGHT != 0 {
+        pad.button |= console_input::BUTTON_RIGHT;
+    }
+    pad
+}
+
+fn apply_pad_to_host(pad: &console_input::PadStatus, input: &mut HostInput) {
+    if pad.button & console_input::BUTTON_A != 0 {
+        input.buttons |= BUTTON_A;
+    }
+    if pad.button & console_input::BUTTON_B != 0 {
+        input.buttons |= BUTTON_B;
+    }
+    if pad.button & console_input::BUTTON_X != 0 {
+        input.buttons |= BUTTON_X;
+    }
+    if pad.button & console_input::BUTTON_Y != 0 {
+        input.buttons |= BUTTON_Y;
+    }
+    if pad.button & console_input::BUTTON_START != 0 {
+        input.buttons |= BUTTON_START;
+    }
+    if pad.button & console_input::TRIGGER_Z != 0 {
+        input.buttons |= BUTTON_Z;
+    }
+    if pad.button & console_input::TRIGGER_L != 0 {
+        input.buttons |= BUTTON_L;
+    }
+    if pad.button & console_input::TRIGGER_R != 0 {
+        input.buttons |= BUTTON_R;
+    }
+    if pad.button & console_input::BUTTON_UP != 0 {
+        input.buttons |= BUTTON_DUP;
+    }
+    if pad.button & console_input::BUTTON_DOWN != 0 {
+        input.buttons |= BUTTON_DDOWN;
+    }
+    if pad.button & console_input::BUTTON_LEFT != 0 {
+        input.buttons |= BUTTON_DLEFT;
+    }
+    if pad.button & console_input::BUTTON_RIGHT != 0 {
+        input.buttons |= BUTTON_DRIGHT;
+    }
+    input.stick_x = pad.stick_x;
+    input.stick_y = pad.stick_y;
+    input.cstick_x = pad.substick_x;
+    input.cstick_y = pad.substick_y;
+    input.trigger_l = pad.trigger_left;
+    input.trigger_r = pad.trigger_right;
 }
 
 fn mouse_delta(value: f32) -> i16 {
@@ -68,6 +162,14 @@ pub fn apply_injected_pad(input: &mut HostInput, pad: &std::collections::HashSet
     set(BUTTON_DDOWN, GamepadButton::DPadDown);
     set(BUTTON_DLEFT, GamepadButton::DPadLeft);
     set(BUTTON_DRIGHT, GamepadButton::DPadRight);
+
+    let mut merged = host_to_pad(input);
+    let injected = host_to_pad(&HostInput {
+        buttons: input.buttons,
+        ..HostInput::default()
+    });
+    console_input::merge_virtual_status(&mut merged, &injected);
+    apply_pad_to_host(&merged, input);
 }
 
 fn set_pad(input: &mut HostInput, pad: &repose_core::input::GamepadPad) {

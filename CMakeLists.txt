@@ -441,24 +441,21 @@ target_include_directories(dusklight PRIVATE ${miniz_SOURCE_DIR})
 target_link_libraries(dusklight PRIVATE dusk_internal aurora::main ${GAME_LIBS} ${JSYSTEM_LINK_LIBRARIES})
 
 if (NOT IOS)
-    add_library(dusk_core_bridge SHARED
-            ${GAME_FILES} ${miniz_SOURCE_DIR}/miniz.c
-            host/bridge/dusk_core_bridge.cpp)
+    add_library(dusklight_game SHARED
+            ${GAME_FILES} ${miniz_SOURCE_DIR}/miniz.c)
     if (NOT ANDROID)
-        borealis_configure_android_application(dusk_core_bridge)
+        borealis_configure_android_application(dusklight_game)
     endif ()
-    target_compile_definitions(dusk_core_bridge PRIVATE ${GAME_COMPILE_DEFS} DUSK_ASSET_DIR="${CMAKE_BINARY_DIR}/")
+    target_compile_definitions(dusklight_game PRIVATE ${GAME_COMPILE_DEFS} DUSK_ASSET_DIR="${CMAKE_BINARY_DIR}/")
     if(DUSK_RECKO_GX)
-        target_compile_definitions(dusk_core_bridge PRIVATE DUSK_RECKO_GX=1)
+        target_compile_definitions(dusklight_game PRIVATE DUSK_RECKO_GX=1)
         if(DUSK_RECKO_HOST_LINKED)
-            target_compile_definitions(dusk_core_bridge PRIVATE DUSK_RECKO_HOST_LINKED=1)
-            if(NOT ANDROID)
-                target_link_options(dusk_core_bridge PRIVATE -Wl,--unresolved-symbols=ignore-all)
-            endif()
+            target_compile_definitions(dusklight_game PRIVATE DUSK_RECKO_HOST_LINKED=1)
+            target_link_options(dusklight_game PRIVATE -Wl,--unresolved-symbols=ignore-all)
         endif()
     endif()
     if(DUSK_RECKO_HOST_LINKED AND ANDROID)
-        set(DUSK_HOST_MAIN_LIB "${CMAKE_SOURCE_DIR}/host/platforms/android/app/src/main/jniLibs/arm64-v8a/libmain.so" CACHE FILEPATH "Host libmain.so with recko-gxapi that the bridge depends on")
+        set(DUSK_HOST_MAIN_LIB "${CMAKE_SOURCE_DIR}/host/platforms/android/app/src/main/jniLibs/arm64-v8a/libmain.so" CACHE FILEPATH "Host libmain.so with recko-gxapi that the game library resolves symbols from")
         file(GLOB_RECURSE DUSK_HOST_SOURCES CONFIGURE_DEPENDS
             ${CMAKE_SOURCE_DIR}/host/src/*.rs)
         add_custom_command(OUTPUT ${DUSK_HOST_MAIN_LIB}
@@ -467,24 +464,19 @@ if (NOT IOS)
                 CXX_aarch64_linux_android=${RECKO_NDK_BIN}/aarch64-linux-android27-clang++
                 AR_aarch64_linux_android=${RECKO_NDK_BIN}/llvm-ar
                 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${RECKO_NDK_BIN}/aarch64-linux-android27-clang
+                DUSK_GAME_LIB_DIR=${CMAKE_BINARY_DIR}
                 ${CARGO_EXECUTABLE} build --release --target aarch64-linux-android --features real-core,recko-shared
             COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/host/target/aarch64-linux-android/release/libdusklight_host.so ${DUSK_HOST_MAIN_LIB}
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/host
-            DEPENDS ${DUSK_HOST_SOURCES} ${CMAKE_SOURCE_DIR}/host/Cargo.toml ${CMAKE_SOURCE_DIR}/host/Cargo.lock ${CMAKE_SOURCE_DIR}/host/.cargo/config.toml
+            DEPENDS ${DUSK_HOST_SOURCES} ${CMAKE_SOURCE_DIR}/host/Cargo.toml ${CMAKE_SOURCE_DIR}/host/Cargo.lock ${CMAKE_SOURCE_DIR}/host/.cargo/config.toml ${CMAKE_BINARY_DIR}/libdusklight_game.so
             COMMENT "Building dusklight host libmain.so")
         add_custom_target(dusk_host_main_build DEPENDS ${DUSK_HOST_MAIN_LIB})
-        add_library(dusk_host_main SHARED IMPORTED GLOBAL)
-        set_target_properties(dusk_host_main PROPERTIES
-            IMPORTED_LOCATION "${DUSK_HOST_MAIN_LIB}"
-            IMPORTED_SONAME "libmain.so")
-        add_dependencies(dusk_host_main dusk_host_main_build)
-        target_link_libraries(dusk_core_bridge PRIVATE dusk_host_main)
-        target_link_options(dusk_core_bridge PRIVATE "-Wl,-rpath,\$ORIGIN")
+        add_dependencies(dusk_host_main_build dusklight_game)
     endif()
-    target_include_directories(dusk_core_bridge PRIVATE ${miniz_SOURCE_DIR})
-    target_link_libraries(dusk_core_bridge PRIVATE dusk_internal aurora::main ${GAME_LIBS} ${JSYSTEM_LINK_LIBRARIES})
-    target_precompile_headers(dusk_core_bridge PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/include/dusk_pch.hpp>")
-    set_target_properties(dusk_core_bridge PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(dusklight_game PRIVATE ${miniz_SOURCE_DIR})
+    target_link_libraries(dusklight_game PRIVATE dusk_internal aurora::main ${GAME_LIBS} ${JSYSTEM_LINK_LIBRARIES})
+    target_precompile_headers(dusklight_game PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/include/dusk_pch.hpp>")
+    set_target_properties(dusklight_game PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif ()
 target_precompile_headers(dusklight PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/include/dusk_pch.hpp>")
 

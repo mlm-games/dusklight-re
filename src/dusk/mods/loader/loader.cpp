@@ -1,5 +1,10 @@
 #include "loader.hpp"
 
+#include "dusk/mods/queue.hpp"
+
+#include <nlohmann/json.hpp>
+#include <filesystem>
+
 #include "depgraph.hpp"
 #include "manifest.hpp"
 #include "native_module.hpp"
@@ -1280,6 +1285,99 @@ void ModLoader::shutdown() {
     drain_retired_natives();
     svc::modules_shutdown();
     Log.info("all mods unloaded");
+}
+
+}  // namespace dusk::mods
+
+namespace dusk::mods {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+}  // namespace
+
+extern "C" uint32_t dusk_mods_snapshot(char* buf, uint32_t cap) {
+    nlohmann::json mods = nlohmann::json::array();
+    auto& loader = dusk::mods::ModLoader::instance();
+    for (const auto& mod : loader.mods()) {
+        mods.push_back({
+            {"id", mod.metadata.id},
+            {"name", mod.metadata.name},
+            {"version", mod.metadata.version},
+            {"author", mod.metadata.author},
+            {"description", mod.metadata.description},
+            {"active", mod.active},
+            {"loadFailed", mod.loadFailed},
+            {"failureReason", mod.failureReason},
+            {"enabled", mod.is_enabled()},
+            {"suspended", mod.suspendedByProvider},
+            {"canUninstall", loader.can_uninstall(mod)},
+        });
+    }
+    nlohmann::json queue_items = nlohmann::json::array();
+    for (const auto& item : dusk::mods::queue::items()) {
+        queue_items.push_back({
+            {"key", item.id},
+            {"modId", item.modId},
+            {"name", item.name},
+            {"version", item.version},
+            {"state", static_cast<int>(item.state)},
+            {"completed", item.completed},
+            {"total", item.total},
+            {"message", item.message},
+        });
+    }
+    nlohmann::json out{
+        {"generation", loader.generation()},
+        {"initialized", loader.initialized()},
+        {"mods", mods},
+        {"queue", queue_items},
+    };
+    return dusk_copy_json_text(out.dump(), buf, cap);
+}
+
+extern "C" bool dusk_mod_set_enabled(const char* id, bool enabled) {
+    if (id == nullptr) {
+        return false;
+    }
+    auto& loader = dusk::mods::ModLoader::instance();
+    if (enabled) {
+        loader.request_enable(id);
+    } else {
+        loader.request_disable(id);
+    }
+    return true;
+}
+
+extern "C" bool dusk_mod_uninstall(const char* id) {
+    if (id == nullptr) {
+        return false;
+    }
+    (void)dusk::mods::ModLoader::instance().request_uninstall(id);
+    return true;
+}
+
+extern "C" bool dusk_mod_install(const char* path) {
+    if (path == nullptr) {
+        return false;
+    }
+    (void)dusk::mods::ModLoader::instance().request_install(std::filesystem::path(path));
+    return true;
+}
+
+extern "C" bool dusk_mod_reload(const char* id) {
+    if (id == nullptr) {
+        return false;
+    }
+    (void)dusk::mods::ModLoader::instance().request_reload(id);
+    return true;
 }
 
 }  // namespace dusk::mods

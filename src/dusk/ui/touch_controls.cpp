@@ -1,4 +1,6 @@
 #include "touch_controls.hpp"
+
+#include <mutex>
 #include "touch_controls_common.hpp"
 
 #include <aurora/rmlui.hpp>
@@ -1524,4 +1526,31 @@ void TouchControls::handle_mouse_up(Rml::Event& event) noexcept {
     event.StopPropagation();
 }
 
+namespace {
+
+std::mutex g_touchSnapshotMutex;
+TouchSnapshot g_touchSnapshot{};
+bool g_touchSnapshotValid = false;
+
+}  // namespace
+
+void publish_touch_snapshot(const TouchSnapshot& snapshot) noexcept {
+    std::lock_guard<std::mutex> lock(g_touchSnapshotMutex);
+    g_touchSnapshot = snapshot;
+    g_touchSnapshotValid = true;
+}
+
+bool copy_touch_snapshot(TouchSnapshot& out) noexcept {
+    std::lock_guard<std::mutex> lock(g_touchSnapshotMutex);
+    if (!g_touchSnapshotValid) {
+        return false;
+    }
+    out = g_touchSnapshot;
+    return true;
+}
+
 }  // namespace dusk::ui
+
+extern "C" bool dusk_core_touch_snapshot(dusk::ui::TouchSnapshot* out) {
+    return out != nullptr && dusk::ui::copy_touch_snapshot(*out);
+}

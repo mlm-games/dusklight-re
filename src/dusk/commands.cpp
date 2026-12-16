@@ -1,5 +1,7 @@
 #include "commands.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include "game_clock.h"
 
 #include "c/c_damagereaction.h"
@@ -877,6 +879,39 @@ void runCommand(std::string_view cmdLine, CommandState& state, const CommandOutp
     }
 
     output(fmt::format(FMT_STRING("Unknown command '{}' (try 'help')"), cmd));
+}
+
+}  // namespace dusk
+
+namespace dusk {
+namespace {
+
+uint32_t dusk_copy_json_text(const std::string& text, char* buf, uint32_t cap) {
+    const auto size = static_cast<uint32_t>(text.size());
+    if (buf != nullptr && cap > size) {
+        std::memcpy(buf, text.data(), size);
+        buf[size] = '\0';
+    }
+    return size;
+}
+
+dusk::CommandState g_consoleState;
+
+}  // namespace
+
+extern "C" uint32_t dusk_console_exec(const char* cmd, char* buf, uint32_t cap) {
+    std::vector<std::string> lines;
+    if (cmd != nullptr && cmd[0] != '\0') {
+        dusk::runCommand(cmd, g_consoleState, [&lines](std::string text) {
+            lines.push_back(std::move(text));
+        });
+    }
+    nlohmann::json out = {{"lines", lines}};
+    return dusk_copy_json_text(out.dump(), buf, cap);
+}
+
+extern "C" uint32_t dusk_console_history(char* buf, uint32_t cap) {
+    return dusk_copy_json_text(nlohmann::json(g_consoleState.history).dump(), buf, cap);
 }
 
 }  // namespace dusk

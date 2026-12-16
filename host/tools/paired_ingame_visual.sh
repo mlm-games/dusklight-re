@@ -38,7 +38,6 @@ capture_game() {
   local core_env=()
   if [[ $name == host ]]; then
     core_env=(DUSK_CORE_HIDDEN=1 DUSK_CORE_BACKEND=vulkan DUSK_DISC_PATH="$DISC" \
-      DUSK_CORE_LIB=$TOOLS/../../build/paired-linux/libdusk_core_bridge.so)
   fi
   env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=$DISPLAY_NUM LD_LIBRARY_PATH=$LVP \
     VK_ICD_FILENAMES=$TOOLS/lvp_icd.json DUSK_ALLOW_CPU_ADAPTER=1 \
