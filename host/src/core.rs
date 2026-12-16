@@ -181,50 +181,9 @@ pub struct LinkedCore {
 }
 
 #[cfg(feature = "real-core")]
-type JsonFn = unsafe extern "C" fn(*mut u8, u32) -> u32;
-#[cfg(feature = "real-core")]
-type JsonStrFn = unsafe extern "C" fn(*const u8, *mut u8, u32) -> u32;
-
-#[cfg(feature = "real-core")]
-fn json_call(get: JsonFn) -> Option<serde_json::Value> {
-    let need = unsafe { get(std::ptr::null_mut(), 0) } as usize;
-    let mut buf = vec![0u8; need + 1];
-    let written = unsafe { get(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    buf.truncate(written);
-    serde_json::from_slice(&buf).ok()
-}
-
-#[cfg(feature = "real-core")]
-fn json_call_str(get: JsonStrFn, arg: &str) -> Option<serde_json::Value> {
-    let arg = std::ffi::CString::new(arg).unwrap_or_default();
-    let need = unsafe { get(arg.as_ptr() as *const u8, std::ptr::null_mut(), 0) } as usize;
-    let mut buf = vec![0u8; need + 1];
-    let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    buf.truncate(written);
-    serde_json::from_slice(&buf).ok()
-}
-
-#[cfg(feature = "real-core")]
-fn json_call_once_str(get: JsonStrFn, arg: &str) -> Option<serde_json::Value> {
-    let arg = std::ffi::CString::new(arg).unwrap_or_default();
-    let mut buf = vec![0u8; 1 << 20];
-    let written = unsafe { get(arg.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    buf.truncate(written.min(buf.len()));
-    serde_json::from_slice(&buf).ok()
-}
-
-#[cfg(feature = "real-core")]
-fn cstr(text: &str) -> std::ffi::CString {
-    std::ffi::CString::new(text).unwrap_or_default()
-}
-
-#[cfg(feature = "real-core")]
 impl LinkedCore {
     pub fn new() -> Self {
-        Self {
-            width: 1,
-            height: 1,
-        }
+        Self { width: 1, height: 1 }
     }
 }
 
@@ -233,6 +192,16 @@ impl Default for LinkedCore {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(feature = "real-core")]
+unsafe extern "C" fn audio_fill_entry(out: *mut f32, frames: u32, channels: u32) {
+    crate::game_api::audio_fill(out, frames, channels);
+}
+
+#[cfg(feature = "real-core")]
+unsafe extern "C" fn audio_channels_entry() -> i32 {
+    crate::game_api::audio_channels()
 }
 
 #[cfg(feature = "real-core")]
@@ -278,10 +247,7 @@ impl Core for LinkedCore {
     }
 
     fn ensure_audio(&mut self) {
-        crate::audio::bind(
-            crate::bridge::ffi::dusk_core_audio_fill,
-            crate::bridge::ffi::dusk_core_audio_channels,
-        );
+        crate::audio::bind(audio_fill_entry, audio_channels_entry);
         crate::audio::ensure_output();
     }
 
@@ -308,234 +274,135 @@ impl Core for LinkedCore {
     }
 
     fn touch_snapshot(&self) -> Option<crate::touch::TouchSnapshot> {
-        let mut snapshot = crate::touch::TouchSnapshot::default();
-        if unsafe { crate::bridge::ffi::dusk_core_touch_snapshot(&mut snapshot) } {
-            Some(snapshot)
-        } else {
-            None
-        }
+        crate::bridge::touch_snapshot()
     }
 
     fn touch_icon(&self, which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
-        let (mut w, mut h, mut rev) = (0u32, 0u32, 0u64);
-        let _ = unsafe {
-            crate::bridge::ffi::dusk_core_touch_icon(
-                which,
-                std::ptr::null_mut(),
-                0,
-                &mut w,
-                &mut h,
-                &mut rev,
-            )
-        };
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
-        if unsafe {
-            crate::bridge::ffi::dusk_core_touch_icon(
-                which,
-                pixels.as_mut_ptr(),
-                pixels.len() as u32,
-                &mut w,
-                &mut h,
-                &mut rev,
-            )
-        } {
-            Some((rev, w, h, pixels))
-        } else {
-            None
-        }
+        crate::bridge::touch_icon(which)
     }
 
     fn touch_layout_begin(&self) {
-        unsafe { crate::bridge::ffi::dusk_core_touch_layout_begin() };
+        crate::bridge::touch_layout_begin();
     }
 
     fn touch_layout_all(&self) -> Vec<crate::touch::TouchLayoutEntry> {
-        let count =
-            unsafe { crate::bridge::ffi::dusk_core_touch_layout_get_all(std::ptr::null_mut(), 0) }
-                as usize;
-        let mut entries = vec![crate::touch::TouchLayoutEntry::default(); count];
-        let filled = unsafe {
-            crate::bridge::ffi::dusk_core_touch_layout_get_all(
-                entries.as_mut_ptr(),
-                count as u32,
-            )
-        } as usize;
-        entries.truncate(filled.min(count));
-        entries
+        crate::bridge::touch_layout_all()
     }
 
     fn touch_layout_set(&self, index: u32, entry: &crate::touch::TouchLayoutEntry) {
-        let _ = unsafe {
-            crate::bridge::ffi::dusk_core_touch_layout_set(
-                index,
-                entry.x,
-                entry.y,
-                entry.w,
-                entry.h,
-                entry.scale,
-                entry.anchor,
-            )
-        };
+        let _ = crate::bridge::touch_layout_set(index, entry);
     }
 
     fn touch_layout_commit(&self) {
-        unsafe { crate::bridge::ffi::dusk_core_touch_layout_commit() };
+        crate::bridge::touch_layout_commit();
     }
 
     fn touch_layout_cancel(&self) {
-        unsafe { crate::bridge::ffi::dusk_core_touch_layout_cancel() };
+        crate::bridge::touch_layout_cancel();
     }
 
     fn touch_layout_reset_working(&self) {
-        let _ =
-            unsafe { crate::bridge::ffi::dusk_core_touch_layout_reset_working() };
+        crate::bridge::touch_layout_reset_working();
     }
 
     fn settings_snapshot(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_settings_snapshot)
+        crate::game_api::settings_snapshot()
     }
 
     fn settings_set(&self, name: &str, value: &serde_json::Value) -> bool {
-        let name = cstr(name);
-        let text = cstr(&value.to_string());
-        unsafe {
-            crate::bridge::ffi::dusk_settings_set(
-                name.as_ptr() as *const u8,
-                text.as_ptr() as *const u8,
-            )
-        }
+        crate::game_api::settings_set(name, value)
     }
 
     fn settings_save(&self) {
-        unsafe { crate::bridge::ffi::dusk_settings_save() };
+        crate::game_api::settings_save();
     }
 
     fn open_data_path(&self) {
-        let _ = unsafe { crate::bridge::ffi::dusk_open_data_path() };
+        let _ = crate::game_api::open_data_path();
     }
 
     fn restore_window_size(&self) {
-        unsafe { crate::bridge::ffi::dusk_restore_window_size() };
+        crate::game_api::restore_window_size();
     }
 
     fn prelaunch_info(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_prelaunch_info)
+        crate::game_api::prelaunch_info()
     }
 
     fn prelaunch_set_disc(&self, path: &str) -> bool {
-        let path = cstr(path);
-        unsafe { crate::bridge::ffi::dusk_prelaunch_set_disc(path.as_ptr() as *const u8) }
+        crate::game_api::prelaunch_set_disc(path)
     }
 
     fn prelaunch_cycle_mode(&self, delta: i32) -> bool {
-        unsafe { crate::bridge::ffi::dusk_prelaunch_cycle_mode(delta) }
+        crate::game_api::prelaunch_cycle_mode(delta)
     }
 
     fn prelaunch_confirm_mismatch(&self) -> bool {
-        unsafe { crate::bridge::ffi::dusk_prelaunch_confirm_mismatch() }
+        crate::game_api::prelaunch_confirm_mismatch()
     }
 
     fn prelaunch_try_play(&self) -> i32 {
-        unsafe { crate::bridge::ffi::dusk_prelaunch_try_play() }
+        crate::game_api::prelaunch_try_play()
     }
 
     fn mods_snapshot(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_mods_snapshot)
+        crate::game_api::mods_snapshot()
     }
 
     fn mod_set_enabled(&self, id: &str, on: bool) {
-        let id = cstr(id);
-        unsafe { crate::bridge::ffi::dusk_mod_set_enabled(id.as_ptr() as *const u8, on) };
+        crate::game_api::mod_set_enabled(id, on);
     }
 
     fn mod_uninstall(&self, id: &str) {
-        let id = cstr(id);
-        let _ = unsafe { crate::bridge::ffi::dusk_mod_uninstall(id.as_ptr() as *const u8) };
+        crate::game_api::mod_uninstall(id);
     }
 
     fn mod_install(&self, path: &str) {
-        let path = cstr(path);
-        let _ = unsafe { crate::bridge::ffi::dusk_mod_install(path.as_ptr() as *const u8) };
+        crate::game_api::mod_install(path);
     }
 
     fn mod_reload(&self, id: &str) {
-        let id = cstr(id);
-        let _ = unsafe { crate::bridge::ffi::dusk_mod_reload(id.as_ptr() as *const u8) };
+        crate::game_api::mod_reload(id);
     }
 
     fn queue_action(&self, key: &str, action: i32) {
-        let key = cstr(key);
-        unsafe { crate::bridge::ffi::dusk_queue_action(key.as_ptr() as *const u8, action) };
+        crate::game_api::queue_action(key, action);
     }
 
     fn catalog_fetch(&self, search: &str, category: &str, sort: i32, page: i32) {
-        let search = cstr(search);
-        let category = cstr(category);
-        unsafe {
-            crate::bridge::ffi::dusk_catalog_fetch(
-                search.as_ptr() as *const u8,
-                category.as_ptr() as *const u8,
-                sort,
-                page,
-            )
-        };
+        crate::game_api::catalog_fetch(search, category, sort, page);
     }
 
     fn catalog_poll(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_catalog_poll)
+        Some(crate::game_api::catalog_poll())
     }
 
     fn catalog_detail_start(&self, id: &str) {
-        let id = cstr(id);
-        unsafe { crate::bridge::ffi::dusk_catalog_detail(id.as_ptr() as *const u8) };
+        crate::game_api::catalog_detail_start(id);
     }
 
     fn catalog_detail_poll(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_catalog_detail_poll)
+        Some(crate::game_api::catalog_detail_poll())
     }
 
     fn catalog_install(&self) -> bool {
-        unsafe { crate::bridge::ffi::dusk_catalog_install() }
+        crate::game_api::catalog_install()
     }
 
     fn console_exec(&self, cmd: &str) -> Vec<String> {
-        let value = json_call_once_str(crate::bridge::ffi::dusk_console_exec, cmd);
-        value
-            .and_then(|v| v.get("lines").and_then(|l| l.as_array()).cloned())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|line| line.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        crate::game_api::console_exec(cmd)
     }
 
     fn console_history(&self) -> Vec<String> {
-        let value = json_call(crate::bridge::ffi::dusk_console_history);
-        value
-            .and_then(|v| v.as_array().cloned())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|line| line.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        crate::game_api::console_history()
     }
 
     fn logs_tail(&self, count: i32) -> Option<serde_json::Value> {
-        let get = crate::bridge::ffi::dusk_logs_tail;
-        let need = unsafe { get(count, std::ptr::null_mut(), 0) } as usize;
-        let mut buf = vec![0u8; need + 1];
-        let written = unsafe { get(count, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        buf.truncate(written);
-        serde_json::from_slice(&buf).ok()
+        crate::game_api::logs_tail(count)
     }
 
     fn logs_clear(&self) {
-        unsafe { crate::bridge::ffi::dusk_logs_clear() };
+        crate::game_api::logs_clear();
     }
 
     fn saves_snapshot(&self) -> Option<serde_json::Value> {
@@ -571,75 +438,72 @@ impl Core for LinkedCore {
     }
 
     fn warp_stages(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_warp_stages)
+        crate::game_api::warp_stages()
     }
 
     fn warp_go(&self, file: &str, point: i32, room: i32, layer: i32) -> bool {
-        let file = cstr(file);
-        unsafe {
-            crate::bridge::ffi::dusk_warp_go(file.as_ptr() as *const u8, point, room, layer)
-        }
+        crate::game_api::warp_go(file, point, room, layer)
     }
 
     fn binds_snapshot(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_binds_snapshot)
+        crate::game_api::binds_snapshot()
     }
 
     fn bind_set(&self, port: i32, action: i32, value: i32) -> bool {
-        unsafe { crate::bridge::ffi::dusk_bind_set(port, action, value) }
+        crate::game_api::bind_set(port, action, value)
     }
 
     fn bind_clear_port(&self, port: i32) -> bool {
-        unsafe { crate::bridge::ffi::dusk_bind_clear_port(port) }
+        crate::game_api::bind_clear_port(port)
     }
 
     fn toasts_snapshot(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_toasts_snapshot)
+        crate::game_api::toasts_snapshot()
     }
 
     fn achievements_snapshot(&self) -> Option<serde_json::Value> {
-        json_call(crate::bridge::ffi::dusk_achievements_snapshot)
+        crate::game_api::achievements_snapshot()
     }
 
     fn achievement_clear(&self, key: &str) {
-        let key = cstr(key);
-        let _ = unsafe { crate::bridge::ffi::dusk_achievement_clear(key.as_ptr() as *const u8) };
+        crate::game_api::achievement_clear(key);
     }
 
     fn achievements_clear(&self) {
-        unsafe { crate::bridge::ffi::dusk_achievements_clear() };
+        crate::game_api::achievements_clear();
     }
 
     fn speedrun_active(&self) -> bool {
-        unsafe { crate::bridge::ffi::dusk_speedrun_active() }
+        crate::game_api::speedrun_active()
     }
 
     fn reset_game(&self) -> bool {
-        unsafe { crate::bridge::ffi::dusk_reset_game() }
+        crate::game_api::reset_game()
     }
 
     fn reset_to_prelaunch(&self) {
-        unsafe { crate::bridge::ffi::dusk_reset_to_prelaunch() };
+        crate::game_api::reset_to_prelaunch_flag();
+        crate::game_api::reset_switch_push();
     }
 
     fn reset_run(&self) {
-        let _ = unsafe { crate::bridge::ffi::dusk_reset_run() };
+        let _ = crate::game_api::speedrun_reset_run();
     }
 
     fn quit_game(&self) {
-        unsafe { crate::bridge::ffi::dusk_quit_game() };
+        crate::game_api::quit_game();
     }
 
     fn sentry_available(&self) -> bool {
-        unsafe { crate::bridge::ffi::dusk_sentry_available() }
+        crate::game_api::sentry_available()
     }
 
     fn sentry_get(&self) -> i32 {
-        unsafe { crate::bridge::ffi::dusk_sentry_get() }
+        crate::game_api::sentry_get()
     }
 
     fn sentry_set(&self, on: bool) {
-        unsafe { crate::bridge::ffi::dusk_sentry_set(on) };
+        crate::game_api::sentry_set(on);
     }
 
     fn editor_snapshot(&self) -> Option<serde_json::Value> {

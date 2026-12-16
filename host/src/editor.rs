@@ -290,18 +290,7 @@ mod imp {
     }
 
     fn stage_label(file: &str, internal: bool) -> String {
-        let file = std::ffi::CString::new(file).unwrap_or_default();
-        let mut buf = vec![0u8; 1024];
-        let written = unsafe {
-            crate::bridge::ffi::dusk_editor_stage_label(
-                file.as_ptr() as *const u8,
-                internal,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-            )
-        } as usize;
-        buf.truncate(written.min(buf.len()));
-        String::from_utf8_lossy(&buf).into_owned()
+        crate::game_api::stage_label(file, internal)
     }
 
     fn daytime() -> (i64, i64) {
@@ -665,7 +654,7 @@ mod imp {
             "equipY" => unsafe { wr_u8(STATUS_A + 0x0C, byte) },
             "comboX" => unsafe { wr_u8(STATUS_A + 0x0F, byte) },
             "comboY" => unsafe { wr_u8(STATUS_A + 0x10, byte) },
-            "clothes" => unsafe { crate::bridge::ffi::dusk_editor_set_clothes(byte) },
+            "clothes" => crate::game_api::set_clothes(byte),
             "sword" => unsafe { wr_u8(STATUS_A + 0x14, byte) },
             "shield" => unsafe { wr_u8(STATUS_A + 0x15, byte) },
             "scent" => unsafe { wr_u8(STATUS_A + 0x16, byte) },

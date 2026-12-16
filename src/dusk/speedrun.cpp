@@ -105,21 +105,3 @@ void restoreFromSpeedrunMode() {
 }
 
 }  // namespace dusk::speedrun
-
-#include <JSystem/JUtility/JUTGamePad.h>
-#include <nlohmann/json.hpp>
-
-namespace dusk::speedrun {
-
-extern "C" bool dusk_speedrun_active() {
-    return dusk::speedrun::isActive();
-}
-
-extern "C" bool dusk_reset_run() {
-    dusk::speedrun::g_speedrunInfo.reset();
-    dusk::speedrun::resetForSpeedrunMode();
-    JUTGamePad::C3ButtonReset::sResetSwitchPushing = true;
-    return true;
-}
-
-}  // namespace dusk::speedrun

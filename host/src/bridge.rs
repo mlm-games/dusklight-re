@@ -20,132 +20,51 @@ pub mod ffi {
         pub fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct PairU32 {
+        pub x: u32,
+        pub y: u32,
+    }
+
     unsafe extern "C" {
         pub fn aurora_set_frame_callback(callback: extern "C" fn());
         pub fn SDL_PushEvent(event: *const u8) -> bool;
         pub fn SDL_GetKeyFromScancode(scancode: i32, modstate: u16, key_event: bool) -> i32;
         pub fn SDL_GetModState() -> u16;
-
-        pub fn dusk_host_run_game(argc: i32, argv: *const *mut std::ffi::c_char) -> i32;
-        pub fn dusk_host_request_stop();
-        pub fn dusk_host_configured_fb_size(width: *mut u32, height: *mut u32);
-        pub fn dusk_host_dispatch_sdl_events(events: *const u8, count: u32);
-        pub fn dusk_host_set_pad(
-            buttons: u32,
-            stick_x: i32,
-            stick_y: i32,
-            cstick_x: i32,
-            cstick_y: i32,
-            trigger_l: u32,
-            trigger_r: u32,
-            focused: u8,
-        );
-        pub fn dusk_host_set_rumble_callback(callback: extern "C" fn(u16, u16, u16));
-        pub fn dusk_host_set_sensor_sample(sensor_type: i32, data: *const f32);
-        pub fn dusk_host_set_sensor_orientation(natural_quarters: i32, current_quarters: i32);
-        pub fn dusk_host_set_window_size(width: u32, height: u32);
-        pub fn dusk_host_set_paused(paused: i32);
-        pub fn dusk_host_set_safe_insets(left: i32, top: i32, right: i32, bottom: i32);
-        pub fn dusk_host_render_size(width: *mut u32, height: *mut u32);
-        pub fn dusk_host_readback_rgba8(
+        pub fn aurora_read_swapchain_rgba8(
             dst: *mut u8,
             capacity: u32,
             width: *mut u32,
             height: *mut u32,
         ) -> bool;
 
-        pub fn dusk_prelaunch_apply_disc_result();
-
-        pub fn dusk_core_audio_fill(out: *mut f32, frames: u32, channels: u32);
-        pub fn dusk_core_audio_channels() -> i32;
-        pub fn dusk_audio_set_host_audio(enabled: bool);
-        pub fn dusk_core_preferred_frame_rate() -> f32;
-
-        pub fn dusk_core_touch_snapshot(out: *mut crate::touch::TouchSnapshot) -> bool;
-        pub fn dusk_core_touch_icon(
-            which: u32,
-            dst: *mut u8,
-            cap: u32,
-            width: *mut u32,
-            height: *mut u32,
-            rev: *mut u64,
-        ) -> bool;
-        pub fn dusk_core_touch_layout_begin();
-        pub fn dusk_core_touch_layout_get_all(
-            out: *mut crate::touch::TouchLayoutEntry,
-            cap: u32,
-        ) -> u32;
-        pub fn dusk_core_touch_layout_set(
-            index: u32,
-            x: f32,
-            y: f32,
-            w: f32,
-            h: f32,
-            scale: f32,
-            anchor: i32,
-        ) -> bool;
-        pub fn dusk_core_touch_layout_commit();
-        pub fn dusk_core_touch_layout_cancel();
-        pub fn dusk_core_touch_layout_reset_working() -> bool;
-
-        pub fn dusk_settings_snapshot(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_settings_set(name: *const u8, json_text: *const u8) -> bool;
-        pub fn dusk_settings_save();
-        pub fn dusk_restore_window_size();
-        pub fn dusk_open_data_path() -> bool;
-        pub fn dusk_speedrun_active() -> bool;
-
-        pub fn dusk_prelaunch_info(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_prelaunch_set_disc(path: *const u8) -> bool;
-        pub fn dusk_prelaunch_cycle_mode(delta: i32) -> bool;
-        pub fn dusk_prelaunch_confirm_mismatch() -> bool;
-        pub fn dusk_prelaunch_try_play() -> i32;
-
-        pub fn dusk_mods_snapshot(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_mod_set_enabled(id: *const u8, enabled: bool);
-        pub fn dusk_mod_uninstall(id: *const u8) -> bool;
-        pub fn dusk_mod_install(path: *const u8) -> bool;
-        pub fn dusk_mod_reload(id: *const u8) -> bool;
-        pub fn dusk_queue_action(key: *const u8, action: i32);
-
-        pub fn dusk_catalog_fetch(search: *const u8, category: *const u8, sort: i32, page: i32);
-        pub fn dusk_catalog_poll(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_catalog_detail(id: *const u8);
-        pub fn dusk_catalog_detail_poll(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_catalog_install() -> bool;
-
-        pub fn dusk_console_exec(cmd: *const u8, buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_console_history(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_logs_tail(count: i32, buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_logs_clear();
-
-        pub fn dusk_warp_stages(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_warp_go(file: *const u8, point: i32, room: i32, layer: i32) -> bool;
-
-        pub fn dusk_binds_snapshot(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_bind_set(port: i32, action: i32, value: i32) -> bool;
-        pub fn dusk_bind_clear_port(port: i32) -> bool;
-
-        pub fn dusk_toasts_snapshot(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_achievements_snapshot(buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_achievement_clear(key: *const u8) -> bool;
-        pub fn dusk_achievements_clear();
-
-        pub fn dusk_reset_game() -> bool;
-        pub fn dusk_reset_to_prelaunch();
-        pub fn dusk_quit_game();
-        pub fn dusk_reset_run() -> bool;
-
-        pub fn dusk_sentry_available() -> bool;
-        pub fn dusk_sentry_get() -> i32;
-        pub fn dusk_sentry_set(enabled: bool);
-
-        pub fn dusk_editor_stage_label(file: *const u8, internal: bool, buf: *mut u8, cap: u32) -> u32;
-        pub fn dusk_editor_set_clothes(value: u8);
-
-        pub fn dusk_saves_card_idle() -> bool;
-        pub fn dusk_saves_invalidate_save(save_name: *const u8);
-        pub fn dusk_mod_version(id: *const u8, buf: *mut u8, cap: u32) -> u32;
+        #[link_name = "_ZN6aurora6device12set_host_padEPK9PADStatus"]
+        pub fn aurora_set_host_pad(pad: *const u8);
+        #[link_name = "_ZN6aurora6device15set_host_rumbleEPFvtttE"]
+        pub fn aurora_set_host_rumble(callback: extern "C" fn(u16, u16, u16));
+        #[link_name = "_ZN6aurora6device22set_host_sensor_sampleE14SDL_SensorTypePKf"]
+        pub fn aurora_set_sensor_sample(sensor_type: i32, data: *const f32);
+        #[link_name = "_ZN6aurora6device22set_sensor_orientationEii"]
+        pub fn aurora_set_sensor_orientation(natural: i32, current: i32);
+        #[link_name = "_ZN6aurora6window15set_window_sizeEjj"]
+        pub fn aurora_set_window_size(width: u32, height: u32);
+        #[link_name = "_ZN6aurora6window15set_host_pausedEb"]
+        pub fn aurora_set_host_paused(paused: bool);
+        #[link_name = "_ZN6aurora6window20set_host_safe_insetsEiiii"]
+        pub fn aurora_set_safe_insets(left: i32, top: i32, right: i32, bottom: i32);
+        #[link_name = "_ZN6aurora2vi18configured_fb_sizeEv"]
+        pub fn aurora_configured_fb_size() -> PairU32;
+        #[link_name = "_ZN6aurora5rmlui11get_contextEv"]
+        pub fn rmlui_get_context() -> *mut c_void;
+        #[link_name = "_ZN3Rml7Context6UpdateEv"]
+        pub fn rml_context_update(this: *mut c_void);
+        #[link_name = "_ZN6aurora5rmlui12handle_eventER9SDL_Event"]
+        pub fn rmlui_handle_event(event: *mut u8);
+        #[link_name = "_ZN4dusk2ui12handle_eventERK9SDL_Event"]
+        pub fn ui_handle_event(event: *const u8);
+        #[link_name = "_Z9game_mainiPPc"]
+        pub fn game_main(argc: i32, argv: *const *mut std::ffi::c_char) -> i32;
     }
 
     unsafe extern "C" {
@@ -223,12 +142,11 @@ fn dump_shot_if_due(width: u32, height: u32, rgba: &[u8]) {
 }
 
 extern "C" fn frame_callback() {
-    unsafe { ffi::dusk_prelaunch_apply_disc_result() };
+    crate::game_api::prelaunch_apply_disc_result();
     #[cfg(feature = "recko-shared")]
     {
-        let (mut width, mut height) = (0u32, 0u32);
-        unsafe { ffi::dusk_host_configured_fb_size(&mut width, &mut height) };
-        recko_gxapi::cabi::recko_gx_present(width, height);
+        let size = unsafe { ffi::aurora_configured_fb_size() };
+        recko_gxapi::cabi::recko_gx_present(size.x, size.y);
     }
     #[cfg(not(feature = "recko-shared"))]
     {
@@ -239,14 +157,7 @@ extern "C" fn frame_callback() {
                 pixels.resize(capacity as usize, 0);
             }
             let (mut width, mut height) = (0u32, 0u32);
-            let ready = unsafe {
-                ffi::dusk_host_readback_rgba8(
-                    pixels.as_mut_ptr(),
-                    capacity,
-                    &mut width,
-                    &mut height,
-                )
-            };
+            let ready = readback_ready(pixels.as_mut_ptr(), capacity, &mut width, &mut height);
             if !ready || width == 0 || height == 0 {
                 return;
             }
@@ -267,7 +178,7 @@ extern "C" fn frame_callback() {
 }
 
 fn pace_frame() {
-    let fps = unsafe { ffi::dusk_core_preferred_frame_rate() } as f64;
+    let fps = crate::game_api::preferred_frame_rate() as f64;
     let interval_ns = if fps > 0.0 {
         (1.0 / fps * 1e9) as i64
     } else {
@@ -303,10 +214,14 @@ pub extern "C" fn dusk_drain_host_touches() {
         std::mem::take(&mut *queue)
     };
     unsafe {
-        ffi::dusk_host_dispatch_sdl_events(
-            pending.as_ptr() as *const u8,
-            pending.len() as u32,
-        );
+        let context = ffi::rmlui_get_context();
+        if !context.is_null() {
+            ffi::rml_context_update(context);
+        }
+        for mut event in pending {
+            ffi::rmlui_handle_event(event.as_mut_ptr());
+            ffi::ui_handle_event(event.as_ptr());
+        }
     }
 }
 
@@ -543,9 +458,9 @@ pub fn init(width: u32, height: u32) {
     set_env("DUSK_CORE_HIDDEN", "1");
     set_env("DUSK_HOST_HIDDEN", "1");
     unsafe {
-        ffi::dusk_host_set_rumble_callback(rumble_callback);
-        ffi::dusk_audio_set_host_audio(true);
+        ffi::aurora_set_host_rumble(rumble_callback);
     }
+    crate::game_api::audio_set_host_audio(true);
     let width = if width > 0 { width } else { 640 };
     let height = if height > 0 { height } else { 360 };
     *SIZE.lock().unwrap() = (width, height);
@@ -579,24 +494,79 @@ pub fn init(width: u32, height: u32) {
             .iter_mut()
             .map(|arg| arg.as_mut_ptr() as *mut c_char)
             .collect();
-        unsafe { ffi::dusk_host_run_game(argv.len() as i32, argv.as_mut_ptr()) };
+        unsafe { ffi::game_main(argv.len() as i32, argv.as_mut_ptr()) };
         FINISHED.store(true, Ordering::Release);
     });
     *GAME_THREAD.lock().unwrap() = Some(handle);
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PadStatusMirror {
+    button: u16,
+    stick_x: i8,
+    stick_y: i8,
+    substick_x: i8,
+    substick_y: i8,
+    trigger_left: u8,
+    trigger_right: u8,
+    analog_a: u8,
+    analog_b: u8,
+    err: i8,
+}
+
 pub fn tick(input: &HostInput) {
     unsafe {
-        ffi::dusk_host_set_pad(
-            input.buttons,
-            input.stick_x as i32,
-            input.stick_y as i32,
-            input.cstick_x as i32,
-            input.cstick_y as i32,
-            input.trigger_l as u32,
-            input.trigger_r as u32,
-            input.focused,
-        );
+        if input.focused == 0 {
+            ffi::aurora_set_host_pad(std::ptr::null());
+        } else {
+            let mut pad = PadStatusMirror {
+                stick_x: input.stick_x,
+                stick_y: input.stick_y,
+                substick_x: input.cstick_x,
+                substick_y: input.cstick_y,
+                trigger_left: input.trigger_l,
+                trigger_right: input.trigger_r,
+                ..PadStatusMirror::default()
+            };
+            if input.buttons & crate::abi::BUTTON_A != 0 {
+                pad.button |= 1 << 8;
+            }
+            if input.buttons & crate::abi::BUTTON_B != 0 {
+                pad.button |= 1 << 9;
+            }
+            if input.buttons & crate::abi::BUTTON_X != 0 {
+                pad.button |= 1 << 10;
+            }
+            if input.buttons & crate::abi::BUTTON_Y != 0 {
+                pad.button |= 1 << 11;
+            }
+            if input.buttons & crate::abi::BUTTON_START != 0 {
+                pad.button |= 1 << 12;
+            }
+            if input.buttons & crate::abi::BUTTON_Z != 0 {
+                pad.button |= 1 << 4;
+            }
+            if input.buttons & crate::abi::BUTTON_L != 0 {
+                pad.button |= 1 << 6;
+            }
+            if input.buttons & crate::abi::BUTTON_R != 0 {
+                pad.button |= 1 << 5;
+            }
+            if input.buttons & crate::abi::BUTTON_DUP != 0 {
+                pad.button |= 1 << 3;
+            }
+            if input.buttons & crate::abi::BUTTON_DDOWN != 0 {
+                pad.button |= 1 << 2;
+            }
+            if input.buttons & crate::abi::BUTTON_DLEFT != 0 {
+                pad.button |= 1 << 0;
+            }
+            if input.buttons & crate::abi::BUTTON_DRIGHT != 0 {
+                pad.button |= 1 << 1;
+            }
+            ffi::aurora_set_host_pad(&pad as *const PadStatusMirror as *const u8);
+        }
     }
     inject_keys(input);
 }
@@ -623,17 +593,17 @@ pub fn push_key(scancode: u32, down: bool) {
 }
 
 pub fn pause(paused: bool) {
-    unsafe { ffi::dusk_host_set_paused(paused as i32) };
+    unsafe { ffi::aurora_set_host_paused(paused) };
 }
 
 pub fn gyro(angular_velocity: glam::Vec3) {
     let data = [angular_velocity.x, angular_velocity.y, angular_velocity.z];
-    unsafe { ffi::dusk_host_set_sensor_sample(SENSOR_GYRO, data.as_ptr()) };
+    unsafe { ffi::aurora_set_sensor_sample(SENSOR_GYRO, data.as_ptr()) };
 }
 
 pub fn accel(acceleration: glam::Vec3) {
     let data = [acceleration.x, acceleration.y, acceleration.z];
-    unsafe { ffi::dusk_host_set_sensor_sample(SENSOR_ACCEL, data.as_ptr()) };
+    unsafe { ffi::aurora_set_sensor_sample(SENSOR_ACCEL, data.as_ptr()) };
 }
 
 pub fn resize(width: u32, height: u32) {
@@ -641,7 +611,7 @@ pub fn resize(width: u32, height: u32) {
         return;
     }
     *SIZE.lock().unwrap() = (width, height);
-    unsafe { ffi::dusk_host_set_window_size(width, height) };
+    unsafe { ffi::aurora_set_window_size(width, height) };
 }
 
 pub fn size() -> (u32, u32) {
@@ -689,7 +659,7 @@ pub fn shutdown() {
     let handle = GAME_THREAD.lock().unwrap().take();
     if let Some(handle) = handle {
         if !finished() {
-            unsafe { ffi::dusk_host_request_stop() };
+            crate::game_api::request_stop();
         }
         let _ = handle.join();
     }
@@ -723,7 +693,7 @@ pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_duskCore
     natural: i32,
     current: i32,
 ) {
-    unsafe { ffi::dusk_host_set_sensor_orientation(natural, current) };
+    unsafe { ffi::aurora_set_sensor_orientation(natural, current) };
 }
 
 #[cfg(target_os = "android")]
@@ -736,7 +706,7 @@ pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSe
     right: i32,
     bottom: i32,
 ) {
-    unsafe { ffi::dusk_host_set_safe_insets(left, top, right, bottom) };
+    unsafe { ffi::aurora_set_safe_insets(left, top, right, bottom) };
 }
 
 #[cfg(target_os = "android")]
@@ -758,6 +728,154 @@ pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSe
         call(env, class);
     }
     pause(paused != 0);
+}
+
+fn readback_ready(dst: *mut u8, capacity: u32, width: *mut u32, height: *mut u32) -> bool {
+    static RECKO_READBACK: OnceLock<usize> = OnceLock::new();
+    let recko_fn = *RECKO_READBACK.get_or_init(|| {
+        let symbol = std::ffi::CString::new("recko_gx_readback_rgba8").unwrap();
+        unsafe { ffi::dlsym(std::ptr::null_mut(), symbol.as_ptr()) as usize }
+    });
+    if recko_fn != 0 {
+        let call: unsafe extern "C" fn(*mut u8, u32, *mut u32, *mut u32) -> i32 =
+            unsafe { std::mem::transmute(recko_fn) };
+        if unsafe { call(dst, capacity, width, height) } == 0 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6));
+        return true;
+    }
+    unsafe { ffi::aurora_read_swapchain_rgba8(dst, capacity, width, height) }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GxRenderModeObjMirror {
+    pub vi_tvmode: u32,
+    pub fb_width: u16,
+    pub efb_height: u16,
+    pub xfb_height: u16,
+    pub vi_x_origin: u16,
+    pub vi_y_origin: u16,
+    pub vi_width: u16,
+    pub vi_height: u16,
+    pub xfb_mode: u32,
+    pub field_rendering: u8,
+    pub aa: u8,
+    pub _pad: [u8; 6],
+    pub sample_pattern: [[u8; 2]; 12],
+    pub vfilter: [u8; 7],
+    pub _pad2: u8,
+}
+const _: () = assert!(std::mem::size_of::<GxRenderModeObjMirror>() == 64);
+const _: () = assert!(std::mem::offset_of!(GxRenderModeObjMirror, sample_pattern) == 32);
+const _: () = assert!(std::mem::offset_of!(GxRenderModeObjMirror, vfilter) == 56);
+
+const SAMPLE_PATTERN: [[u8; 2]; 12] = [[6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6], [6, 6]];
+
+#[unsafe(no_mangle)]
+pub static mut GXNtsc480IntDf: GxRenderModeObjMirror = GxRenderModeObjMirror {
+    vi_tvmode: 0,
+    fb_width: 640,
+    efb_height: 480,
+    xfb_height: 480,
+    vi_x_origin: 40,
+    vi_y_origin: 0,
+    vi_width: 640,
+    vi_height: 480,
+    xfb_mode: 1,
+    field_rendering: 0,
+    aa: 0,
+    _pad: [0; 6],
+    sample_pattern: SAMPLE_PATTERN,
+    vfilter: [8, 8, 10, 12, 10, 8, 8],
+    _pad2: 0,
+};
+
+#[unsafe(no_mangle)]
+pub static mut GXNtsc480Int: GxRenderModeObjMirror = GxRenderModeObjMirror {
+    vi_tvmode: 0,
+    fb_width: 640,
+    efb_height: 480,
+    xfb_height: 480,
+    vi_x_origin: 40,
+    vi_y_origin: 0,
+    vi_width: 640,
+    vi_height: 480,
+    xfb_mode: 1,
+    field_rendering: 0,
+    aa: 0,
+    _pad: [0; 6],
+    sample_pattern: SAMPLE_PATTERN,
+    vfilter: [0, 0, 21, 22, 21, 0, 0],
+    _pad2: 0,
+};
+
+#[unsafe(export_name = "_ZN6aurora2gx8copy_texEPKvb")]
+pub extern "C" fn aurora_gx_copy_tex_stub(_tex: *const c_void, _instant: bool) {}
+
+static TOUCH_SNAPSHOT_STATE: OnceLock<Mutex<(crate::touch::TouchSnapshot, bool)>> =
+    OnceLock::new();
+
+fn touch_snapshot_state() -> &'static Mutex<(crate::touch::TouchSnapshot, bool)> {
+    TOUCH_SNAPSHOT_STATE.get_or_init(|| {
+        Mutex::new((crate::touch::TouchSnapshot::default(), false))
+    })
+}
+
+#[unsafe(export_name = "_ZN4dusk2ui22publish_touch_snapshotERKNS0_13TouchSnapshotE")]
+pub extern "C" fn publish_touch_snapshot(snapshot: *const crate::touch::TouchSnapshot) {
+    if snapshot.is_null() {
+        return;
+    }
+    let value = unsafe { *snapshot };
+    *touch_snapshot_state().lock().unwrap() = (value, true);
+}
+
+#[unsafe(export_name = "_ZN4dusk2ui19copy_touch_snapshotERNS0_13TouchSnapshotE")]
+pub extern "C" fn copy_touch_snapshot(out: *mut crate::touch::TouchSnapshot) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let (snapshot, valid) = *touch_snapshot_state().lock().unwrap();
+    if !valid {
+        return false;
+    }
+    unsafe { *out = snapshot };
+    true
+}
+
+pub fn touch_snapshot() -> Option<crate::touch::TouchSnapshot> {
+    let (snapshot, valid) = *touch_snapshot_state().lock().unwrap();
+    valid.then_some(snapshot)
+}
+
+pub fn touch_icon(which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
+    crate::game_api::touch_icon(which)
+}
+
+pub fn touch_layout_begin() {
+    crate::game_api::touch_layout_begin();
+}
+
+pub fn touch_layout_all() -> Vec<crate::touch::TouchLayoutEntry> {
+    crate::game_api::touch_layout_all()
+}
+
+pub fn touch_layout_set(index: u32, entry: &crate::touch::TouchLayoutEntry) -> bool {
+    crate::game_api::touch_layout_set(index, entry)
+}
+
+pub fn touch_layout_commit() {
+    crate::game_api::touch_layout_commit();
+}
+
+pub fn touch_layout_cancel() {
+    crate::game_api::touch_layout_cancel();
+}
+
+pub fn touch_layout_reset_working() {
+    let _ = crate::game_api::touch_layout_reset_working();
 }
 
 // Kept referenced so the C string / c_void imports stay used on non-Android

@@ -641,13 +641,7 @@ mod imp {
     }
 
     fn mod_version(id: &str) -> String {
-        let id_c = cstr(id);
-        let mut buf = vec![0u8; 4096];
-        let written = unsafe {
-            crate::bridge::ffi::dusk_mod_version(id_c.as_ptr() as *const u8, buf.as_mut_ptr(), 4096)
-        } as usize;
-        buf.truncate(written.min(buf.len()));
-        String::from_utf8_lossy(&buf).into_owned()
+        crate::game_api::mod_version(id)
     }
 
     fn pack_dusksave(gci: &[u8], mod_files: &BTreeMap<String, Vec<u8>>) -> Res<Vec<u8>> {
@@ -1148,7 +1142,7 @@ mod imp {
     }
 
     fn ensure_write_allowed(storage: &Storage) -> Res<()> {
-        if storage.mounted && !unsafe { crate::bridge::ffi::dusk_saves_card_idle() } {
+        if storage.mounted && !crate::game_api::save_card_idle() {
             return Err("The memory card is busy. Try again after returning to the main menu.".to_string());
         }
         Ok(())
@@ -1157,8 +1151,7 @@ mod imp {
     fn finish_write(storage: &Storage, identities: &[Identity]) -> Res<()> {
         let remounted = !storage.mounted || unsafe { aurora_card_remount(storage.channel) };
         for identity in identities {
-            let name = cstr(&identity.save_name);
-            unsafe { crate::bridge::ffi::dusk_saves_invalidate_save(name.as_ptr() as *const u8) };
+            crate::game_api::invalidate_save(&identity.save_name);
         }
         if !remounted {
             return Err("The save changed on disk, but the memory card could not be remounted.".to_string());

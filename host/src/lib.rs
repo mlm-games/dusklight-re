@@ -19,9 +19,14 @@ mod abi;
 mod assets;
 #[cfg(feature = "real-core")]
 mod bridge;
+mod config_calls;
 mod editor;
 mod editor_items;
 mod saves;
+mod ffi_mirror;
+mod game_api;
+mod settings_table;
+mod warp_table;
 mod audio;
 mod core;
 mod disc;

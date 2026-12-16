@@ -781,32 +781,3 @@ void pause_all() {
 }
 
 }  // namespace dusk::mods::queue
-
-namespace dusk::mods::queue {
-
-extern "C" void dusk_queue_action(const char* key, int32_t action) {
-    if (key == nullptr) {
-        return;
-    }
-    switch (action) {
-    case 0:
-        dusk::mods::queue::pause(key);
-        break;
-    case 1:
-        dusk::mods::queue::resume(key);
-        break;
-    case 2:
-        dusk::mods::queue::retry(key);
-        break;
-    case 3:
-        dusk::mods::queue::cancel(key);
-        break;
-    case 4:
-        dusk::mods::queue::clear(key);
-        break;
-    default:
-        break;
-    }
-}
-
-}  // namespace dusk::mods::queue

@@ -359,15 +359,3 @@ u32 dusk::audio::GetResetCount(int channelIdx) {
 f32 dusk::audio::VolumeFromU16(u16 value) {
     return static_cast<f32>(value) / static_cast<f32>(JASDriver::getChannelLevel_dsp());
 }
-
-extern "C" void dusk_core_audio_fill(float* out, uint32_t frames, uint32_t channels) {
-    dusk::audio::FillHostBlock(out, static_cast<int>(channels), static_cast<int>(frames));
-}
-
-extern "C" int dusk_core_audio_channels() {
-    return dusk::audio::HostChannelCount();
-}
-
-extern "C" void dusk_audio_set_host_audio(bool enabled) {
-    dusk::audio::SetHostAudio(enabled);
-}

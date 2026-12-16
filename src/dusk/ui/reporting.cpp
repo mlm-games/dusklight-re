@@ -116,25 +116,3 @@ bool CrashReportWindow::handle_nav_command(Rml::Event& event, NavCommand cmd) {
 }  // namespace dusk::ui
 
 #endif
-
-extern "C" bool dusk_sentry_available() {
-#if BOREALIS_HAS_SENTRY
-    return true;
-#else
-    return false;
-#endif
-}
-
-extern "C" int32_t dusk_sentry_get() {
-#if BOREALIS_HAS_SENTRY
-    return borealis::sentry::get_consent() == borealis::sentry::Consent::Given ? 1 : 0;
-#else
-    return -1;
-#endif
-}
-
-extern "C" void dusk_sentry_set(bool enabled) {
-#if BOREALIS_HAS_SENTRY
-    borealis::sentry::set_consent(enabled);
-#endif
-}

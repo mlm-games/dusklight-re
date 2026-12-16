@@ -1283,25 +1283,3 @@ void remove_temporary_export(const ExportArtifact& artifact) {
 }
 
 }  // namespace dusk::save_manager
-
-namespace dusk::save_manager {
-
-extern "C" bool dusk_saves_card_idle() {
-    return mDoMemCd_isCardCommNone();
-}
-
-extern "C" void dusk_saves_invalidate_save(const char* save_name) {
-    mods::svc::invalidate_save(save_name != nullptr ? save_name : "");
-}
-
-extern "C" uint32_t dusk_mod_version(const char* id, char* buf, uint32_t cap) {
-    const std::string version = mod_version(id != nullptr ? id : "");
-    const auto size = static_cast<uint32_t>(version.size());
-    if (buf != nullptr && cap > size) {
-        std::memcpy(buf, version.data(), size);
-        buf[size] = '\0';
-    }
-    return size;
-}
-
-}  // namespace dusk::save_manager
