@@ -1263,10 +1263,12 @@ name = "console-ui"
 version = "0.1.0"
 dependencies = [
  "console-host",
+ "console-input",
  "glam 0.34.3",
  "repose-core",
  "repose-ui",
  "scraper",
+ "serde_json",
  "web-time",
 ]
 

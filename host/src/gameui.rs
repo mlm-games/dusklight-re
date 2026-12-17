@@ -2,10 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use repose_core::{
-    AlignItems, Alignment, Color, FontWeight, Modifier, PaddingValues, TextAlign, UnitExt, View,
+    AlignItems, Alignment, Color, Modifier, PaddingValues, UnitExt, View,
 };
 use repose_ui::{
-    BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, TextStyle, ViewExt,
+    Box, Column, Row, Text, TextFieldState, TextStyle, ViewExt,
     ZStack,
 };
 use serde_json::{json, Value};
@@ -17,8 +17,8 @@ use console_ui::panel::Navigation;
 use options::{settings_view, tuner_view};
 pub use options::language;
 
-pub use console_ui::theme::{ACCENT, MUTED, TEXT, WHITE};
-use console_ui::theme::{BORDER, POPUP_BG, ROW_BG, ROW_HOVER, ROW_PRESSED};
+pub use console_ui::theme::{MUTED, TEXT, WHITE};
+use console_ui::theme::BORDER;
 
 #[derive(Clone, Debug)]
 pub enum Panel {

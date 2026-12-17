@@ -1,9 +1,8 @@
 use super::*;
 use crate::nav::NavAction;
-use repose_core::modifier::StateColors;
-use repose_ui::scroll::{HorizontalScrollArea, ScrollArea};
+use repose_ui::scroll::ScrollArea;
 
-use console_ui::panel::{Command, List, ModalLike, PanelHost, ease, store_rect};
+use console_ui::panel::{Command, ModalLike, PanelHost};
 
 impl PanelData {
     fn location(&self) -> String {
@@ -83,7 +82,7 @@ impl PanelHost for PanelData {
     fn close_action(&self) -> PanelAction { PanelAction::ClosePanel }
 }
 
-pub(crate) use console_ui::widgets::{bar_strip, column, control, field, heading, menu_strip, modal_control, option_button, panes, row_button, scroll_column, section_title, stepper, style, surface, tab_strip, tabbed_box, window, window_box};
+pub(crate) use console_ui::widgets::{control, field, heading, menu_strip, modal_control, option_button, panes, row_button, scroll_column, section_title, stepper, surface, tab_strip, tabbed_box, window, window_box};
 
 fn modal_option(data: &PanelData, label: String, action: crate::saves::Action) -> View {
     let modifier = Modifier::new().fill_max_width().height(44.dp()).flex_shrink(0.).gap(8.dp())

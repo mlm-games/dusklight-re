@@ -33,7 +33,7 @@ mod input_map;
 mod launcher;
 mod mods;
 pub use console_ui::overlay;
-mod touch;
+pub use console_ui::touch;
 mod settings;
 mod storage;
 pub use console_ui::touch_menu;
