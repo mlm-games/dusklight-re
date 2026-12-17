@@ -38,7 +38,6 @@ mod settings;
 mod storage;
 pub use console_ui::touch_menu;
 mod ui;
-mod window_settings;
 
 use core::{Core, default_core};
 
@@ -1897,8 +1896,8 @@ fn env_u32(name: &str, fallback: u32) -> u32 {
 
 fn remembered_size() -> (u32, u32) {
     let fallback = (env_u32("DUSK_WINDOW_WIDTH", 1280), env_u32("DUSK_WINDOW_HEIGHT", 720));
-    let settings = window_settings::WindowSettings::from_env();
-    if window_settings::WindowSettings::enabled() {
+    let settings = console_host::window_settings::WindowSettings::from_env();
+    if console_host::window_settings::WindowSettings::enabled(crate::preferences::snapshot()["video.rememberWindowSize"].as_bool().unwrap_or(false)) {
         settings.load().unwrap_or(fallback)
     } else {
         fallback
@@ -1909,8 +1908,8 @@ fn root_factory()
     -> impl FnMut(&mut Scheduler, &repose_core::RenderContext) -> View + 'static
 {
     ui::install_fonts();
-    let settings = window_settings::WindowSettings::from_env();
-    let remember = window_settings::WindowSettings::enabled();
+    let settings = console_host::window_settings::WindowSettings::from_env();
+    let remember = console_host::window_settings::WindowSettings::enabled(crate::preferences::snapshot()["video.rememberWindowSize"].as_bool().unwrap_or(false));
     let last_size = Rc::new(Cell::new(remembered_size()));
     let size_saver = settings.clone();
 

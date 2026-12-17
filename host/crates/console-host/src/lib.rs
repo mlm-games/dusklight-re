@@ -7,6 +7,7 @@ pub mod nav;
 pub mod storage;
 pub mod transfer;
 pub mod viewport;
+pub mod window_settings;
 
 use abi::HostInput;
 use repame_shell::{MotionPoller, MotionSource};

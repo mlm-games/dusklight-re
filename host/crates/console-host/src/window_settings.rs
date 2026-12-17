@@ -36,18 +36,15 @@ impl WindowSettings {
         let _ = fs::write(&self.path, format!("{width} {height}\n"));
     }
 
-    pub fn enabled() -> bool {
+    pub fn enabled(fallback: bool) -> bool {
         if let Ok(value) = env::var("DUSK_REMEMBER_WINDOW_SIZE") {
             return value == "1";
         }
-        crate::preferences::snapshot()["video.rememberWindowSize"].as_bool().unwrap_or(false)
+        fallback
     }
 }
 
 fn default_path() -> PathBuf {
-    if let Some(dir) = crate::preferences::directory() {
-        return dir.join("window.txt");
-    }
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
