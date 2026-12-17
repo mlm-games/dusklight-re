@@ -39,7 +39,7 @@ pub fn load() -> HostSettings {
             continue;
         };
         match key.trim() {
-            "scale" if value <= 3 => settings.scale_mode = value,
+            "scale" if value <= 12 => settings.scale_mode = value,
             "aspect" if value <= 2 => settings.aspect = value,
             _ => {}
         }
@@ -58,9 +58,7 @@ pub fn save(settings: &HostSettings) {
 
 pub fn desired_scale(mode: u8, screen_h: u32) -> u32 {
     match mode {
-        1 => 1,
-        2 => 2,
-        3 => 3,
+        1..=12 => u32::from(mode),
         _ => {
             if screen_h == 0 {
                 1

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(native_mods)");
     let real_core = std::env::var_os("CARGO_FEATURE_REAL_CORE").is_some();
     if !real_core {
         return;
@@ -22,6 +23,11 @@ fn main() {
         })
         .unwrap_or_else(|| manifest_dir.join("../build/recko-android"));
     let lib = dir.join("libdusklight_game.so");
+    let cache = dir.join("CMakeCache.txt");
+    println!("cargo:rerun-if-changed={}", cache.display());
+    if std::fs::read_to_string(cache).is_ok_and(|text| text.lines().any(|line| line == "DUSK_ENABLE_CODE_MODS:BOOL=ON")) {
+        println!("cargo:rustc-cfg=native_mods");
+    }
     if !lib.is_file() {
         panic!(
             "dusklight_game library not found at {} — build the game library first (CMake target dusklight_game) or set DUSK_GAME_LIB_DIR",

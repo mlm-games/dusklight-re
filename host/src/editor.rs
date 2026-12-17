@@ -309,13 +309,7 @@ mod imp {
     }
 
     fn rupee_max(wallet_size: u8) -> u16 {
-        let bigger = crate::core::Core::settings_snapshot(&crate::core::LinkedCore::new())
-            .and_then(|settings| {
-                settings
-                    .get("game.biggerWallets")
-                    .and_then(|value| value.as_bool())
-            })
-            .unwrap_or(false);
+        let bigger = crate::preferences::snapshot()["game.biggerWallets"] == true;
         match wallet_size {
             0 => {
                 if bigger {

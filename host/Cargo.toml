@@ -25,27 +25,41 @@ winit = { version = "0.30", features = ["android-native-activity"] }
 android_logger = "0.15"
 jni = "0.22"
 ndk-context = "0.1"
+rlobkit-app-events = { version = "0.8.1", features = ["jni-bridge"] }
 
 [features]
 real-core = []
 recko-shared = ["dep:recko-gxapi"]
 
 [dependencies]
-repame-shell = "0.3"
-repose-core = "0.38"
-repose-render-wgpu = "0.38"
-repose-platform = { version = "0.38", features = ["gamepad"] }
-repose-text = "0.38"
-repose-ui = "0.38"
-wgpu = "30"
-recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "9386feffe9aa9e42cb6bbbdf3a992aab1d128359", optional = true }
-console-input = { git = "https://github.com/mlm-games/console-input", rev = "cb6aa79f53590d9a8b21d866deab2abbead10bc6" }
-console-save-systems = { git = "https://github.com/mlm-games/console-save-systems", rev = "e5b7e25ed72743622c8ec6b7be8e66a10e982c3c" }
-miniz_oxide = "0.8"
+console-host = { path = "crates/console-host" }
+repame-shell = "0.3.51"
+repose-core = "0.39.60"
+repose-render-wgpu = "0.39.60"
+repose-platform = { version = "0.39.60", features = ["gamepad"] }
+repose-text = "0.39.60"
+repose-ui = "0.39.60"
+repose-navigation = "0.39.60"
+wgpu = "31"
+recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "2647b7d3788dcfffcd28856f1012611114f58eb1", optional = true }
+console-input = { git = "https://github.com/mlm-games/console-input", rev = "fbc0fbf3c6db21afec844aa53d6b4ac71962e097" }
+console-save-systems = { git = "https://github.com/mlm-games/console-save-systems", rev = "f8b41e523df548c4af59f5ddfe4277b751e2b45c" }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+semver = "1"
+scraper = { version = "0.29", default-features = false }
+gc-memcard = "0.12"
+nod = { version = "1.4.4", default-features = false, features = ["compress-zstd"] }
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_128"] }
 anyhow = "1"
 log = "0.4"
 web-time = "1"
-glam = "0.33"
+glam = "0.34"
 rlobkit-dialogs = "0.8"
 serde_json = "1"
+tempfile = "3.27"
 futures-lite = "2"
+
+[patch.crates-io]
+winit = { git = "https://github.com/mlm-games/winit", rev = "b7fd5a7078c182133720b06c0d8d90c4df8713df" }

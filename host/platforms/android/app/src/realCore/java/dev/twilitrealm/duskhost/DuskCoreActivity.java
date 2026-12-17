@@ -1,39 +1,36 @@
 package dev.twilitrealm.duskhost;
 
-import android.content.ActivityNotFoundException;
-import android.content.ClipData;
-import android.content.Intent;
 import android.database.Cursor;
-import android.graphics.Insets;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
-import android.view.Display;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.Surface;
-import android.view.WindowInsets;
-import java.util.ArrayList;
 import org.libsdl.app.SDL;
+import rust.rlobkit.RlobKitMainActivity;
 
-public final class DuskCoreActivity extends DuskHostActivity {
-    private static final int OPEN_FILE = 0x4453;
-    private long pendingFileDialog;
-
+public final class DuskCoreActivity extends RlobKitMainActivity implements InputManager.InputDeviceListener {
     private static final int SDL_ORIENTATION_LANDSCAPE = 1;
     private static final int SDL_ORIENTATION_LANDSCAPE_FLIPPED = 2;
     private static final int SDL_ORIENTATION_PORTRAIT = 3;
     private static final int SDL_ORIENTATION_PORTRAIT_FLIPPED = 4;
 
-    private static native void nativeOpenFileDialogResult(long callback, String[] locations);
-    private static native void nativeSetSafeInsets(int left, int top, int right, int bottom);
     private static native void duskCoreSetSensorOrientation(int natural, int current);
     private static native void nativeSetPaused(int paused);
-    private static native void nativeAudioPaused(int paused);
+    private static native void nativeGamepad(int id, String name, String descriptor,
+            int vendor, int product, int axes);
+    private InputManager inputManager;
+
     private void updateSensorOrientation() {
-        int rotation = getDisplay().getRotation();
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
         boolean appLandscape = getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         boolean naturalLandscape =
@@ -87,7 +84,6 @@ public final class DuskCoreActivity extends DuskHostActivity {
         SDL.initialize();
         SDL.setContext(this);
         try {
-            Os.setenv("DUSK_SCREEN", "game", true);
             Os.setenv("DUSK_HOST_DISPLAY_SCALE",
                     Float.toString(getResources().getDisplayMetrics().density), true);
             String disc = getIntent() == null ? null
@@ -99,39 +95,9 @@ public final class DuskCoreActivity extends DuskHostActivity {
             throw new IllegalStateException(error);
         }
         super.onCreate(state);
+        inputManager = getSystemService(InputManager.class);
         updateSensorOrientation();
         getWindow().getDecorView().post(this::updateSensorOrientation);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            getWindow().getDecorView().setOnApplyWindowInsetsListener((view, windowInsets) -> {
-                Insets insets = windowInsets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.systemGestures()
-                        | WindowInsets.Type.mandatorySystemGestures()
-                        | WindowInsets.Type.tappableElement()
-                        | WindowInsets.Type.displayCutout());
-                nativeSetSafeInsets(insets.left, insets.top, insets.right, insets.bottom);
-                updateSensorOrientation();
-                return view.onApplyWindowInsets(windowInsets);
-            });
-            getWindow().getDecorView().requestApplyInsets();
-        }
-    }
-
-    public boolean showOpenFileDialog(long callback, boolean multiple) {
-        runOnUiThread(() -> {
-            pendingFileDialog = callback;
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
-                    .setType("*/*");
-            try {
-                startActivityForResult(intent, OPEN_FILE);
-            } catch (ActivityNotFoundException error) {
-                finishFileDialog(null);
-            }
-        });
-        return true;
     }
 
     @Override
@@ -141,58 +107,57 @@ public final class DuskCoreActivity extends DuskHostActivity {
     }
 
     @Override
+    public void onInputDeviceAdded(int id) {
+        InputDevice d = inputManager.getInputDevice(id);
+        if (d == null || d.isVirtual() || (!d.supportsSource(InputDevice.SOURCE_JOYSTICK)
+                && !d.supportsSource(InputDevice.SOURCE_GAMEPAD))) {
+            onInputDeviceRemoved(id);
+            return;
+        }
+        int axes = 0;
+        if (d.getMotionRange(MotionEvent.AXIS_Z) == null
+                && d.getMotionRange(MotionEvent.AXIS_RX) != null) axes |= 1;
+        if (d.getMotionRange(MotionEvent.AXIS_LTRIGGER) != null
+                || d.getMotionRange(MotionEvent.AXIS_BRAKE) != null) axes |= 2;
+        if (d.getMotionRange(MotionEvent.AXIS_RTRIGGER) != null
+                || d.getMotionRange(MotionEvent.AXIS_GAS) != null) axes |= 4;
+        nativeGamepad(id, d.getName(), d.getDescriptor(), d.getVendorId(), d.getProductId(), axes);
+    }
+
+    @Override
+    public void onInputDeviceChanged(int id) {
+        onInputDeviceAdded(id);
+    }
+
+    @Override
+    public void onInputDeviceRemoved(int id) {
+        nativeGamepad(id, null, null, 0, 0, 0);
+    }
+
+    public boolean rumbleController(int id, int amplitude, int duration) {
+        InputDevice device = inputManager.getInputDevice(id);
+        if (device == null) return false;
+        Vibrator vibrator = Build.VERSION.SDK_INT >= 31
+                ? device.getVibratorManager().getDefaultVibrator() : device.getVibrator();
+        if (!vibrator.hasVibrator()) return false;
+        if (amplitude == 0 || duration == 0) vibrator.cancel();
+        else vibrator.vibrate(VibrationEffect.createOneShot(duration, amplitude));
+        return true;
+    }
+
+    @Override
     protected void onPause() {
-        super.onPause();
+        inputManager.unregisterInputDeviceListener(this);
         nativeSetPaused(1);
-        nativeAudioPaused(1);
+        super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        inputManager.registerInputDeviceListener(this, null);
+        for (int id : inputManager.getInputDeviceIds()) onInputDeviceAdded(id);
         nativeSetPaused(0);
-        nativeAudioPaused(0);
-    }
-
-    @Override
-    protected void onActivityResult(int request, int result, Intent intent) {
-        if (request == OPEN_FILE) {
-            finishFileDialog(result == RESULT_OK ? intent : null);
-        } else {
-            super.onActivityResult(request, result, intent);
-        }
-    }
-
-    private void finishFileDialog(Intent intent) {
-        long callback = pendingFileDialog;
-        pendingFileDialog = 0;
-        if (callback == 0) {
-            return;
-        }
-        ArrayList<String> selections = new ArrayList<>();
-        if (intent != null) {
-            ClipData items = intent.getClipData();
-            if (items != null) {
-                for (int i = 0; i < items.getItemCount(); ++i) {
-                    appendSelection(selections, items.getItemAt(i).getUri());
-                }
-            } else {
-                appendSelection(selections, intent.getData());
-            }
-        }
-        nativeOpenFileDialogResult(callback, selections.toArray(new String[0]));
-    }
-
-    private void appendSelection(ArrayList<String> selections, Uri uri) {
-        if (uri == null) {
-            return;
-        }
-        try {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            selections.add(uri.toString());
-        } catch (SecurityException error) {
-            Log.w("Dusklight", "Could not retain the selected file", error);
-        }
     }
 
     public String getDisplayNameForUri(String location) {

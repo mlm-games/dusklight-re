@@ -40,18 +40,22 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+pub type TextureSource = fn(&wgpu::Device, &wgpu::Queue, [u32; 2]) -> Option<(wgpu::Texture, bool)>;
+
 pub struct GameViewport {
     frame: Arc<Mutex<Frame>>,
     screen_size: Arc<AtomicU64>,
+    source: Option<TextureSource>,
 }
 
 impl GameViewport {
-    pub fn new(frame: Arc<Mutex<Frame>>, screen_size: Arc<AtomicU64>) -> Self {
-        Self { frame, screen_size }
+    pub fn new(frame: Arc<Mutex<Frame>>, screen_size: Arc<AtomicU64>, source: Option<TextureSource>) -> Self {
+        Self { frame, screen_size, source }
     }
 }
 
 struct Present {
+    fit: bool,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -71,7 +75,7 @@ struct Present {
 impl Present {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("dusk frame layout"),
+            label: Some("console frame layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -92,16 +96,16 @@ impl Present {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("dusk frame pipeline layout"),
+            label: Some("console frame pipeline layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("dusk frame shader"),
+            label: Some("console frame shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dusk frame pipeline"),
+            label: Some("console frame pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
@@ -153,7 +157,7 @@ impl Present {
             cache: None,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("dusk frame sampler"),
+            label: Some("console frame sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -169,7 +173,7 @@ impl Present {
             _ => wgpu::TextureFormat::Rgba8Unorm,
         };
         let efb_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("dusk efb sampler"),
+            label: Some("console efb sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -179,6 +183,7 @@ impl Present {
             ..Default::default()
         });
         Self {
+            fit: false,
             pipeline,
             layout,
             sampler,
@@ -199,7 +204,7 @@ impl Present {
     fn ensure_texture(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         if self.texture.is_none() || self.width != width || self.height != height {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("dusk frame texture"),
+                label: Some("console frame texture"),
                 size: wgpu::Extent3d {
                     width,
                     height,
@@ -211,9 +216,10 @@ impl Present {
                 format: self.texture_format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("dusk frame bind group"),
+                label: Some("console frame bind group"),
                 layout: &self.layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -244,7 +250,7 @@ impl Present {
                 ..Default::default()
             });
             self.efb_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("dusk efb bind group"),
+                label: Some("console efb bind group"),
                 layout: &self.layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -308,7 +314,7 @@ impl Present {
 
 impl WgpuCallback for GameViewport {
     fn resource_key(&self) -> Option<&str> {
-        Some("dusk-frame")
+        Some("console-frame")
     }
 
     fn prepare(
@@ -323,11 +329,6 @@ impl WgpuCallback for GameViewport {
             ((screen.size_in_pixels[0] as u64) << 32) | screen.size_in_pixels[1] as u64,
             Ordering::Relaxed,
         );
-        #[cfg(feature = "recko-shared")]
-        {
-            recko_gxapi::recko_gx_set_output_size(screen.size_in_pixels[0], screen.size_in_pixels[1]);
-            recko_gxapi::recko_gx_set_external_device(device.clone(), queue.clone());
-        }
         if resources.get::<Present>().is_none() {
             resources.insert(Present::new(
                 device,
@@ -336,8 +337,8 @@ impl WgpuCallback for GameViewport {
             ));
         }
         let present = resources.get_mut::<Present>().unwrap();
-        #[cfg(feature = "recko-shared")]
-        if let Some(texture) = recko_gxapi::recko_gx_display_texture() {
+        if let Some((texture, fit)) = self.source.and_then(|source| source(device, queue, screen.size_in_pixels)) {
+            present.fit = fit;
             present.present_efb(device, texture);
             return Vec::new();
         }
@@ -367,9 +368,8 @@ impl WgpuCallback for GameViewport {
         } else {
             return;
         };
-        #[cfg(feature = "recko-shared")]
         if present.efb_bind_group.is_some()
-            && recko_gxapi::recko_gx_viewport_fit()
+            && present.fit
             && content_w > 0
             && content_h > 0
         {
