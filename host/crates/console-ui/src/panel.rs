@@ -1,5 +1,6 @@
 use console_host::nav::NavAction;
 use repose_core::Modifier;
+use repose_ui::TextFieldState;
 use repose_core::scroll::{HorizontalScrollState, ScrollState};
 use repose_core::Rect;
 use std::cell::{Cell, RefCell};
@@ -15,7 +16,7 @@ pub trait ModalLike<A> {
 }
 
 pub trait PanelHost {
-    type Action: Clone;
+    type Action: Clone + 'static;
     type Modal: ModalLike<Self::Action>;
     fn location(&self) -> String;
     fn modal(&self) -> Option<&Self::Modal>;
@@ -28,6 +29,10 @@ pub trait PanelHost {
     fn initial_modal_index(&self, modal: &Self::Modal) -> usize;
     fn modal_requests_field(&self) -> bool;
     fn menu_mode(&self) -> bool;
+    fn navigation(&self) -> &Navigation<Self::Action>;
+    fn is_number_field(&self, state: &Rc<RefCell<TextFieldState>>) -> bool;
+    fn menu_toggle_action(&self) -> Self::Action;
+    fn close_action(&self) -> Self::Action;
 }
 
 #[derive(Default)]
