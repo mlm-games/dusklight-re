@@ -1,102 +1,9 @@
 use super::*;
 use crate::nav::NavAction;
-use repose_core::{Rect, modifier::StateColors, scroll::{HorizontalScrollState, ScrollState}};
+use repose_core::modifier::StateColors;
 use repose_ui::scroll::{HorizontalScrollArea, ScrollArea};
-use std::collections::HashMap;
-use web_time::Instant;
 
-#[derive(Default)]
-struct List {
-    cursor: Cell<usize>,
-    viewport: Cell<Rect>,
-    bounds: RefCell<Vec<Rect>>,
-    scroll: Rc<ScrollState>,
-}
-
-impl List {
-    fn select(&self, index: usize, reveal: bool) {
-        self.cursor.set(index);
-        if reveal && let Some(rect) = self.bounds.borrow().get(index) {
-            let port = self.viewport.get();
-            let delta = reveal_delta(port.y, port.h, rect.y, rect.h);
-            self.scroll.cancel_fling();
-            self.scroll.set_offset(self.scroll.get() + delta);
-        }
-        repose_core::request_frame();
-    }
-}
-
-fn reveal_delta(start: f32, size: f32, item: f32, length: f32) -> f32 {
-    if size <= 0. || length <= 0. {
-        0.
-    } else if item < start {
-        item - start
-    } else {
-        (item + length - start - size).max(0.)
-    }
-}
-
-#[derive(Default)]
-struct Page {
-    left: Rc<List>,
-    right: Rc<List>,
-    in_right: Cell<bool>,
-}
-
-struct Command {
-    press: PanelAction,
-    adjust: Option<[PanelAction; 2]>,
-}
-
-#[derive(Default)]
-struct Targets {
-    primary: Vec<Command>,
-    options: Vec<Command>,
-    tabs: Vec<PanelAction>,
-    tab: usize,
-}
-
-#[derive(Default)]
-struct Strip {
-    scroll: Rc<HorizontalScrollState>,
-    viewport: Cell<Rect>,
-    bounds: RefCell<Vec<Rect>>,
-    reveal: Cell<bool>,
-}
-
-impl Strip {
-    fn reveal(&self, index: usize) {
-        if !self.reveal.get() {
-            return;
-        }
-        let port = self.viewport.get();
-        if let Some(rect) = self.bounds.borrow().get(index)
-            && port.w > 0. && rect.w > 0. && self.scroll.viewport_width() > 0.
-        {
-            self.reveal.set(false);
-            let delta = reveal_delta(port.x, port.w, rect.x, rect.w);
-            self.scroll.set_offset(self.scroll.get() + delta);
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Navigation {
-    pages: HashMap<String, Rc<Page>>,
-    page: Rc<Page>,
-    strip: Rc<Strip>,
-    targets: RefCell<Targets>,
-    location: String,
-    opened: Option<Instant>,
-    modal_opened: Option<Instant>,
-    modal: Option<String>,
-    modal_epoch: u64,
-    modal_list: Rc<List>,
-    modal_actions: RefCell<Vec<Option<PanelAction>>>,
-    closing: Option<Instant>,
-    field: repose_core::runtime::FocusRequester,
-    request_field: bool,
-}
+use console_ui::panel::{Command, List, ModalLike, PanelHost, ease, store_rect};
 
 impl PanelData {
     fn location(&self) -> String {
@@ -118,236 +25,58 @@ impl PanelData {
     }
 
     pub fn begin_frame(&mut self) {
-        let location = self.location();
-        let nav = &mut self.navigation;
-        let now = Instant::now();
-        if nav.location != location {
-            nav.closing = None;
-            nav.request_field = matches!(self.panel, Some(Panel::Console))
-                || matches!(&self.panel, Some(Panel::EditorDev { picking: Some(key), .. }) if key.starts_with("text:"));
-            self.text_focused.set(false);
-            nav.field = repose_core::runtime::FocusRequester::new();
-            if nav.location.split(':').next() != location.split(':').next() {
-                nav.opened = Some(now);
-                nav.strip = Rc::default();
-                self.text_focused.set(false);
-            }
-            nav.location = location;
-            nav.page = nav.pages.entry(nav.location.clone()).or_default().clone();
-            nav.page.in_right.set(false);
-            nav.strip.reveal.set(true);
-        }
-        if nav.modal.as_deref() != self.modal.as_ref().map(|m| m.title.as_str())
-            || nav.modal_epoch != self.modal_epoch
-        {
-            nav.modal = self.modal.as_ref().map(|m| m.title.clone());
-            nav.modal_epoch = self.modal_epoch;
-            nav.modal_opened = Some(now);
-            nav.modal_list = Rc::default();
-            if let Some(modal) = &self.modal {
-                let index = if self.save_import.is_some() { 0 }
-                    else if modal.is_preset() { 1 }
-                    else if self.number.is_some() { 0 }
-                    else { modal.actions.iter().position(|(_, a)| matches!(a, PanelAction::ModalClose)).unwrap_or(0) };
-                nav.modal_list.cursor.set(index);
-            }
-            nav.request_field = self.number.is_some();
-            nav.field = repose_core::runtime::FocusRequester::new();
-            self.text_focused.set(false);
-        }
-        if nav.request_field && nav.field.try_request_focus() {
-            nav.request_field = false;
-        }
-        let targets = nav.targets.get_mut();
-        targets.primary.clear();
-        targets.options.clear();
-        targets.tabs.clear();
-        targets.tab = 0;
-        nav.modal_actions.get_mut().clear();
+        let nav = std::mem::take(&mut self.navigation);
+        let mut nav = nav;
+        nav.begin_frame(self);
+        self.navigation = nav;
     }
 
-    pub fn exit_options(&self) -> bool {
-        self.navigation.page.in_right.replace(false)
+    pub fn exit_options(&self) -> bool { self.navigation.exit_options() }
+    pub fn start_close(&mut self) { self.navigation.start_close() }
+    pub fn closing(&self) -> bool { self.navigation.closing() }
+    pub fn finished_close(&mut self) -> bool { self.navigation.finished_close() }
+    pub(super) fn window_alpha(&self) -> f32 { self.navigation.window_alpha() }
+    pub fn choose_option(&self) { self.navigation.choose_option() }
+    pub fn navigate(&self, input: NavAction) { self.navigation.navigate(self, input) }
+    pub(super) fn selection(&self) -> usize { self.navigation.selection() }
+    pub(super) fn clamp_selection(&self) { self.navigation.clamp_selection() }
+    fn bind(&self, modifier: Modifier, command: Command<PanelAction>, right: bool) -> (Modifier, bool) {
+        self.navigation.bind(self, modifier, command, right)
     }
-
-    pub fn start_close(&mut self) {
-        self.navigation.closing.get_or_insert_with(Instant::now);
-    }
-
-    pub fn closing(&self) -> bool {
-        self.navigation.closing.is_some()
-    }
-
-    pub fn finished_close(&mut self) -> bool {
-        if self.closing() && ease(self.navigation.closing) >= 1. {
-            self.navigation.closing = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn window_alpha(&self) -> f32 {
-        let nav = &self.navigation;
-        if nav.closing.is_some() {
-            1. - ease(nav.closing)
-        } else {
-            ease(nav.opened)
-        }
-    }
-
-    pub fn choose_option(&self) {
-        let nav = &self.navigation;
-        let count = nav.targets.borrow().options.len();
-        if count > 0 {
-            nav.page.in_right.set(true);
-            let list = &nav.page.right;
-            list.select(list.cursor.get().min(count - 1), true);
-        }
-    }
-
-    pub fn navigate(&self, input: NavAction) {
-        use NavAction::*;
-        let nav = &self.navigation;
-        let step = |index: usize, by: i8, count: usize| {
-            (index as isize + by as isize).rem_euclid(count as isize) as usize
-        };
-        if let Some(modal) = &self.modal {
-            if nav.modal.as_deref() != Some(modal.title.as_str()) { return; }
-            let actions = nav.modal_actions.borrow();
-            let count = actions.len();
-            if count == 0 { return; }
-            let list = &nav.modal_list;
-            let cursor = list.cursor.get().min(count - 1);
-            match input {
-                Confirm => if let Some(action) = &actions[cursor] { self.act(action.clone()); },
-                Adjust(_) if modal.vertical(self.dp_size) => {}
-                Focus(_) if !modal.vertical(self.dp_size) && count == modal.actions.len() => {}
-                Adjust(_) if cursor < count.saturating_sub(modal.actions.len()) => {}
-                Focus(by) | Adjust(by) | Tab(by) => {
-                    let first = if matches!(input, Adjust(_)) { count.saturating_sub(modal.actions.len()) } else { 0 };
-                    let advance = |index| first + step(index - first, by, count - first);
-                    let mut next = advance(cursor);
-                    while actions[next].is_none() && next != cursor { next = advance(next); }
-                    list.select(next, true);
-                }
-                _ => {}
-            }
-            return;
-        }
-        if nav.location != self.location() { return; }
-        let targets = nav.targets.borrow();
-        if let Tab(by) = input && !targets.tabs.is_empty() {
-            let index = step(targets.tab, by, targets.tabs.len());
-            self.act(targets.tabs[index].clone());
-            return;
-        }
-        let page = &nav.page;
-        let menu = self.panel.is_none() && self.menu_open;
-        let (list, commands) = if page.in_right.get() && !targets.options.is_empty() {
-            (&page.right, &targets.options)
-        } else {
-            (&page.left, &targets.primary)
-        };
-        if commands.is_empty() { return; }
-        let index = list.cursor.get().min(commands.len() - 1);
-        let command = &commands[index];
-        match input {
-            Confirm => self.act(command.press.clone()),
-            Adjust(by) if !menu => {
-                if let Some(actions) = &command.adjust {
-                    self.act(actions[usize::from(by > 0)].clone());
-                } else if by < 0 && page.in_right.get() {
-                    page.in_right.set(false);
-                } else if by > 0 && !page.in_right.get() {
-                    self.choose_option();
-                }
-            }
-            Focus(by) | Adjust(by) | Tab(by) => {
-                let next = step(index, by, commands.len());
-                if !page.in_right.get() {
-                    page.right.scroll.set_offset(0.);
-                    page.right.cursor.set(0);
-                }
-                list.select(next, !menu);
-                if menu { nav.strip.reveal.set(true); }
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn selection(&self) -> usize {
-        self.navigation.page.left.cursor.get()
-    }
-
-    pub(super) fn clamp_selection(&self) {
-        let page = &self.navigation.page;
-        let targets = self.navigation.targets.borrow();
-        for (list, len) in [(&page.left, targets.primary.len()), (&page.right, targets.options.len())] {
-            list.cursor.set(list.cursor.get().min(len.saturating_sub(1)));
-        }
-        if targets.options.is_empty() { page.in_right.set(false); }
-    }
-
-    fn bind(&self, modifier: Modifier, command: Command, right: bool) -> (Modifier, bool) {
-        let page = &self.navigation.page;
-        let list = if right { &page.right } else { &page.left };
-        let mut targets = self.navigation.targets.borrow_mut();
-        let commands = if right { &mut targets.options } else { &mut targets.primary };
-        let index = commands.len();
-        let active = list.cursor.get() == index && page.in_right.get() == right;
-        let action = command.press.clone();
-        commands.push(command);
-        let measured = list.clone();
-        let hover = page.clone();
-        let press = page.clone();
-        let pending = self.pending.clone();
-        let strip = self.navigation.strip.clone();
-        let activate = move |page: &Page| {
-            if right {
-                page.right.cursor.set(index);
-            } else if page.left.cursor.replace(index) != index {
-                page.right.scroll.set_offset(0.);
-                page.right.cursor.set(0);
-            }
-            page.in_right.set(right);
-            strip.reveal.set(false);
-            repose_core::request_frame();
-        };
-        let enter = activate.clone();
-        let modifier = modifier.enabled(self.modal.is_none() && !self.closing())
-            .focusable(false)
-            .on_globally_positioned(move |rect| store_rect(&measured.bounds, index, rect))
-            .on_pointer_enter(move |event| {
-                if event.kind != repose_core::input::PointerKind::Touch {
-                    enter(&hover);
-                }
-            })
-            .on_click(move || {
-                activate(&press);
-                pending.replace(Some(action.clone()));
-            });
-        (modifier, active)
-    }
-
     pub(super) fn click(&self, modifier: Modifier, action: PanelAction) -> Modifier {
-        let pending = self.pending.clone();
-        modifier.enabled(self.modal.is_none() && !self.closing()).focusable(false).on_click(move || {
-            pending.replace(Some(action.clone()));
-            repose_core::request_frame();
-        })
+        self.navigation.click(self, modifier, action)
     }
 }
 
-fn store_rect(bounds: &RefCell<Vec<Rect>>, index: usize, rect: Rect) {
-    let mut bounds = bounds.borrow_mut();
-    if bounds.len() <= index { bounds.resize(index + 1, Rect::default()); }
-    bounds[index] = rect;
+impl ModalLike<PanelAction> for Modal {
+    fn title(&self) -> &str { &self.title }
+    fn actions(&self) -> &[(String, PanelAction)] { &self.actions }
+    fn vertical(&self, size: (f32, f32)) -> bool { Modal::vertical(self, size) }
+    fn is_preset(&self) -> bool { Modal::is_preset(self) }
 }
 
-fn ease(since: Option<Instant>) -> f32 {
-    let t = since.map_or(1., |start| (start.elapsed().as_secs_f32() / 0.2).min(1.));
-    if t < 0.5 { 4. * t * t * t } else { 1. - 4. * (1. - t).powi(3) }
+impl PanelHost for PanelData {
+    type Action = PanelAction;
+    type Modal = Modal;
+    fn location(&self) -> String { PanelData::location(self) }
+    fn modal(&self) -> Option<&Modal> { self.modal.as_ref() }
+    fn modal_epoch(&self) -> u64 { self.modal_epoch }
+    fn act(&self, action: PanelAction) { PanelData::act(self, action) }
+    fn pending(&self) -> Rc<RefCell<Option<PanelAction>>> { self.pending.clone() }
+    fn text_focused(&self) -> Rc<Cell<bool>> { self.text_focused.clone() }
+    fn dp_size(&self) -> (f32, f32) { self.dp_size }
+    fn request_field(&self, _location: &str) -> bool {
+        matches!(self.panel, Some(Panel::Console))
+            || matches!(&self.panel, Some(Panel::EditorDev { picking: Some(key), .. }) if key.starts_with("text:"))
+    }
+    fn initial_modal_index(&self, modal: &Modal) -> usize {
+        if self.save_import.is_some() { 0 }
+        else if modal.is_preset() { 1 }
+        else if self.number.is_some() { 0 }
+        else { modal.actions.iter().position(|(_, a)| matches!(a, PanelAction::ModalClose)).unwrap_or(0) }
+    }
+    fn modal_requests_field(&self) -> bool { self.number.is_some() }
+    fn menu_mode(&self) -> bool { self.panel.is_none() && self.menu_open }
 }
 
 fn surface(data: &PanelData, modal: bool) -> Modifier {

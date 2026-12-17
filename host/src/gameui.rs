@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 mod widgets;
 mod options;
 use widgets::*;
+use console_ui::panel::Navigation;
 use options::{settings_view, tuner_view};
 pub use options::language;
 
@@ -215,7 +216,7 @@ pub struct PanelData {
     pub log_filter: Rc<RefCell<TextFieldState>>,
     pub editor_text: Rc<RefCell<TextFieldState>>,
     pub editor_text_key: String,
-    navigation: Navigation,
+    navigation: Navigation<PanelAction>,
 }
 
 impl PanelData {
