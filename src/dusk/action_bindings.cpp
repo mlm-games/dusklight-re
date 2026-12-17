@@ -66,11 +66,16 @@ void updateActionBindings() {
             // perform actions while the dusklight menu is open.
             const int button = boundAction.configVars->at(port);
             const bool virtualAvailable = virtualActionData[port][static_cast<int>(action)].available;
-            if ((button == PAD_NATIVE_BUTTON_INVALID && !virtualAvailable) ||
-                (ui::any_document_visible() && action != ActionBinds::OPEN_DUSKLIGHT_MENU)) {
+#ifdef DUSK_RECKO_HOST_LINKED
+            const bool bound = virtualAvailable;
+#else
+            const bool bound = button != PAD_NATIVE_BUTTON_INVALID || virtualAvailable;
+#endif
+            if (!bound || (ui::any_document_visible() && action != ActionBinds::OPEN_DUSKLIGHT_MENU)) {
                 continue;
             }
 
+#ifndef DUSK_RECKO_HOST_LINKED
             if (button != PAD_NATIVE_BUTTON_INVALID) {
                 // If keyboard is active for this port
                 u32 count = 0;
@@ -96,6 +101,7 @@ void updateActionBindings() {
                     }
                 }
             }
+#endif
         }
 
         for (auto& [action, _] : getActionBinds()) {

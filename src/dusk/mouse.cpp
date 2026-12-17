@@ -5,10 +5,14 @@
 #include "dusk/settings.h"
 #include "dusk/ui/ui.hpp"
 
+#ifdef DUSK_RECKO_HOST_LINKED
+#include <atomic>
+#else
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
 #include <aurora/lib/window.hpp>
 #include <imgui.h>
+#endif
 
 #include <chrono>
 
@@ -23,6 +27,11 @@ float s_aim_yaw_rad = 0.0f;
 float s_aim_pitch_rad = 0.0f;
 float s_camera_yaw_rad = 0.0f;
 float s_camera_pitch_rad = 0.0f;
+#ifdef DUSK_RECKO_HOST_LINKED
+std::atomic<float> s_host_dx{0.0f};
+std::atomic<float> s_host_dy{0.0f};
+std::atomic<bool> s_host_active{false};
+#endif
 Clock::time_point s_last_cursor_motion = Clock::now();
 
 void reset_deltas() {
@@ -34,6 +43,7 @@ bool query_mouse_aim_context() {
     return getSettings().game.enableMouseAim.getValue() && dCamera_c::isAimActive();
 }
 
+#ifndef DUSK_RECKO_HOST_LINKED
 bool want_mouse_capture() {
     return getSettings().game.enableMouseCamera.getValue() || query_mouse_aim_context();
 }
@@ -92,6 +102,7 @@ bool sync_capture_state(SDL_Window* window, bool should_capture) {
 
     return is_captured;
 }
+#endif
 
 void accumulate_deltas(float mx_rel, float my_rel, bool camera_active, bool aim_active) {
     const auto& game = getSettings().game;
@@ -119,6 +130,7 @@ void accumulate_deltas(float mx_rel, float my_rel, bool camera_active, bool aim_
     }
 }
 
+#ifndef DUSK_RECKO_HOST_LINKED
 void set_cursor_visible(bool visible) {
     if (visible) {
         ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
@@ -159,9 +171,33 @@ void update_cursor_visibility(SDL_Window* window, bool captured) {
 
     set_cursor_visible(should_show_cursor(captured));
 }
+#endif
 }  // namespace
 
+void set_host_motion(float dx, float dy, bool active) {
+#ifdef DUSK_RECKO_HOST_LINKED
+    s_host_dx.store(dx, std::memory_order_relaxed);
+    s_host_dy.store(dy, std::memory_order_relaxed);
+    s_host_active.store(active, std::memory_order_relaxed);
+#else
+    static_cast<void>(dx);
+    static_cast<void>(dy);
+    static_cast<void>(active);
+#endif
+}
+
 void read() {
+#ifdef DUSK_RECKO_HOST_LINKED
+    const float dx = s_host_dx.exchange(0.0f, std::memory_order_relaxed);
+    const float dy = s_host_dy.exchange(0.0f, std::memory_order_relaxed);
+    if (!s_host_active.load(std::memory_order_relaxed)) {
+        reset_deltas();
+        return;
+    }
+    const bool aim_active = query_mouse_aim_context();
+    const bool camera_active = getSettings().game.enableMouseCamera;
+    accumulate_deltas(dx, dy, camera_active, aim_active);
+#else
     SDL_Window* window = aurora::window::get_sdl_window();
     const bool capture_active = sync_capture_state(window, should_capture_mouse(window));
     update_cursor_visibility(window, capture_active);
@@ -177,6 +213,7 @@ void read() {
     float my_rel = 0.0f;
     SDL_GetRelativeMouseState(&mx_rel, &my_rel);
     accumulate_deltas(mx_rel, my_rel, camera_active, aim_active);
+#endif
 }
 
 void get_aim_deltas(float& out_yaw, float& out_pitch) {
@@ -197,6 +234,9 @@ void get_camera_deltas(float& out_yaw, float& out_pitch) {
 }
 
 void handle_event(const SDL_Event& event) noexcept {
+#ifdef DUSK_RECKO_HOST_LINKED
+    static_cast<void>(event);
+#else
     switch (event.type) {
     case SDL_EVENT_MOUSE_MOTION:
         s_last_cursor_motion = Clock::now();
@@ -208,18 +248,25 @@ void handle_event(const SDL_Event& event) noexcept {
         on_focus_gained();
         break;
     }
+#endif
 }
 
 void on_focus_lost() {
+#ifdef DUSK_RECKO_HOST_LINKED
+    reset_deltas();
+#else
     SDL_Window* window = aurora::window::get_sdl_window();
     if (window != nullptr) {
         sync_capture_state(window, false);
     }
     set_cursor_visible(true);
+#endif
 }
 
 void on_focus_gained() {
+#ifndef DUSK_RECKO_HOST_LINKED
     SDL_Window* window = aurora::window::get_sdl_window();
     sync_capture_state(window, should_capture_mouse(window));
+#endif
 }
 }  // namespace dusk::mouse

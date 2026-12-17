@@ -738,7 +738,7 @@ void mDoGph_gInf_c::updateSafeAreaBounds() {
     }
 
     SDL_Rect safeRect{};
-    if (!SDL_GetWindowSafeArea(window, &safeRect)) {
+    if (!aurora::window::get_safe_area(safeRect)) {
         return;
     }
 
@@ -2184,7 +2184,9 @@ int mDoGph_Painter() {
     }
 
 #if TARGET_PC
+#ifndef DUSK_RECKO_HOST_LINKED
     dusk::g_imguiConsole.PreDraw();
+#endif
 #endif
 
     #if DEBUG
@@ -2833,7 +2835,9 @@ int mDoGph_Painter() {
     #endif
 
 #if TARGET_PC
+#ifndef DUSK_RECKO_HOST_LINKED
     dusk::g_imguiConsole.PostDraw();
+#endif
 #endif
 
     mDoGph_gInf_c::endRender();

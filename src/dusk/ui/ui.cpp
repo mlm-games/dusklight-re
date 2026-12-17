@@ -706,9 +706,11 @@ Insets safe_area_insets(Rml::Context* context) noexcept {
     };
 }
 
+#ifndef DUSK_RECKO_HOST_LINKED
 void push_toast(Toast toast) noexcept {
     sToasts.push_back(std::move(toast));
 }
+#endif
 
 std::deque<Toast>& get_toasts() noexcept {
     return sToasts;

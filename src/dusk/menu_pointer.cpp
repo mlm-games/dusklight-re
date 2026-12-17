@@ -5,6 +5,9 @@
 #include "m_Do/m_Do_graphic.h"
 
 #include <aurora/rmlui.hpp>
+#ifdef DUSK_RECKO_HOST_LINKED
+#include <aurora/lib/window.hpp>
+#endif
 #include <dolphin/pad.h>
 
 #include <algorithm>
@@ -130,12 +133,17 @@ void suppress_pad_for_mouse_button(s32 button, bool held) noexcept {
 }
 
 f32 tap_move_threshold() noexcept {
+#ifdef DUSK_RECKO_HOST_LINKED
+    const auto size = aurora::window::get_window_size();
+    return kTapMoveThresholdDp * std::max(size.scale, 1.0f);
+#else
     auto* context = aurora::rmlui::get_context();
     if (context == nullptr) {
         return kTapMoveThresholdDp;
     }
 
     return kTapMoveThresholdDp * std::max(context->GetDensityIndependentPixelRatio(), 1.0f);
+#endif
 }
 
 void update_gesture_movement(f32 x, f32 y) noexcept {
@@ -161,14 +169,19 @@ void clear_click_state() noexcept {
 }
 
 void set_position_from_rml(f32 x, f32 y) noexcept {
+#ifdef DUSK_RECKO_HOST_LINKED
+    const auto size = aurora::window::get_window_size();
+    const f32 width = std::max(static_cast<f32>(size.width), 1.0f);
+    const f32 height = std::max(static_cast<f32>(size.height), 1.0f);
+#else
     auto* context = aurora::rmlui::get_context();
     if (context == nullptr) {
         return;
     }
-
     const auto dimensions = context->GetDimensions();
     const f32 width = std::max(static_cast<f32>(dimensions.x), 1.0f);
     const f32 height = std::max(static_cast<f32>(dimensions.y), 1.0f);
+#endif
 
     s_state.x = mDoGph_gInf_c::getMinXF() + x / width * mDoGph_gInf_c::getWidthF();
     s_state.y = mDoGph_gInf_c::getMinYF() + y / height * mDoGph_gInf_c::getHeightF();

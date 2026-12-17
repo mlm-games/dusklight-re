@@ -81,7 +81,7 @@ void mDoCPd_c::create() {
 
 void mDoCPd_c::read() {
     ZoneScoped;
-#if TARGET_PC
+#if TARGET_PC && !defined(DUSK_RECKO_HOST_LINKED)
     dusk::ui::sync_virtual_input();
 #endif
     JUTGamePad::read();

@@ -407,6 +407,9 @@ endif ()
 set(_dusklight_all_files src/dusk/main.cpp ${GAME_BASE_FILES} ${GAME_DEBUG_FILES})
 set(DUSK_INTERNAL_FILES ${_dusklight_all_files})
 list(FILTER DUSK_INTERNAL_FILES INCLUDE REGEX "^src/dusk/")
+if(DUSK_RECKO_HOST_LINKED)
+    list(FILTER DUSK_INTERNAL_FILES EXCLUDE REGEX "^src/dusk/ui/touch_controls\\.cpp$")
+endif()
 set(GAME_FILES ${_dusklight_all_files})
 list(FILTER GAME_FILES EXCLUDE REGEX "^src/dusk/")
 
@@ -457,7 +460,11 @@ if (NOT IOS)
     if(DUSK_RECKO_HOST_LINKED AND ANDROID)
         set(DUSK_HOST_MAIN_LIB "${CMAKE_SOURCE_DIR}/host/platforms/android/app/src/main/jniLibs/arm64-v8a/libmain.so" CACHE FILEPATH "Host libmain.so with recko-gxapi that the game library resolves symbols from")
         file(GLOB_RECURSE DUSK_HOST_SOURCES CONFIGURE_DEPENDS
-            ${CMAKE_SOURCE_DIR}/host/src/*.rs)
+            ${CMAKE_SOURCE_DIR}/host/src/*.rs
+            ${CMAKE_SOURCE_DIR}/host/src/*.json
+            ${CMAKE_SOURCE_DIR}/host/crates/*.rs
+            ${CMAKE_SOURCE_DIR}/host/crates/*/src/*.rs
+            ${CMAKE_SOURCE_DIR}/host/crates/*/Cargo.toml)
         add_custom_command(OUTPUT ${DUSK_HOST_MAIN_LIB}
             COMMAND ${CMAKE_COMMAND} -E env
                 CC_aarch64_linux_android=${RECKO_NDK_BIN}/aarch64-linux-android27-clang

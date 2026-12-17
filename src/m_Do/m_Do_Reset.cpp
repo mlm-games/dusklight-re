@@ -21,7 +21,11 @@
 
 #ifdef TARGET_PC
 #include "dusk/game_mode.hpp"
+#ifdef DUSK_RECKO_HOST_LINKED
+extern "C" void dusk_host_reset_accepted();
+#else
 #include "dusk/ui/prelaunch.hpp"
+#endif
 #endif
 
 static void my_OSCancelAlarmAll() {}
@@ -155,7 +159,9 @@ void mDoRst_resetCallBack(int port, void*) {
         }
     }
     mDoRst::onReset();
-#ifdef TARGET_PC
+#ifdef DUSK_RECKO_HOST_LINKED
+    dusk_host_reset_accepted();
+#elif defined(TARGET_PC)
     if (dusk::ui::prelaunch_state().returnToPrelaunchOnReset) {
         dusk::ui::return_to_prelaunch();
         dusk::ui::prelaunch_state().returnToPrelaunchOnReset = false;

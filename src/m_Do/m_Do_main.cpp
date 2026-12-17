@@ -12,7 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 
-extern "C" void dusk_drain_host_touches();
+#ifdef DUSK_RECKO_HOST_LINKED
+extern "C" bool dusk_host_frame();
+#endif
 
 #include "DynamicLink.h"
 #include "JSystem/JAudio2/JASAudioThread.h"
@@ -183,8 +185,6 @@ bool launchUILoop() {
 
             event++;
         }
-        dusk_drain_host_touches();
-
         if (!aurora_begin_frame()) {
             DuskLog.debug("aurora_begin_frame returned false, skipping draw this frame");
             continue;
@@ -290,18 +290,24 @@ void main01(void) {
                     break;
                 }
                 dusk::mouse::handle_event(event->sdl);
+#ifndef DUSK_RECKO_HOST_LINKED
                 dusk::ui::handle_event(event->sdl);
                 dusk::g_imguiConsole.HandleSDLEvent(event->sdl);
+#endif
                 break;
             case AURORA_WINDOW_RESIZED:
+#ifndef DUSK_RECKO_HOST_LINKED
                 if (dusk::getSettings().video.rememberWindowSize && !dusk::getSettings().video.enableFullscreen) {
                     dusk::getSettings().video.lastWindowWidth.setValue(event->windowSize.width);
                     dusk::getSettings().video.lastWindowHeight.setValue(event->windowSize.height);
                     dusk::config::save();
                 }
+#endif
                 break;
             case AURORA_DISPLAY_SCALE_CHANGED:
+#ifndef DUSK_RECKO_HOST_LINKED
                 dusk::ImGuiEngine_Initialize(event->windowSize.scale);
+#endif
                 break;
             case AURORA_EXIT:
                 goto exit;
@@ -311,7 +317,12 @@ void main01(void) {
         }
 
         eventsDone:;
-        dusk_drain_host_touches();
+#ifdef DUSK_RECKO_HOST_LINKED
+        if (!dusk_host_frame()) {
+            dusk::IsRunning = false;
+            goto exit;
+        }
+#endif
 
         if (!aurora_begin_frame()) {
             DuskLog.debug("aurora_begin_frame returned false, skipping draw this frame");
@@ -323,7 +334,9 @@ void main01(void) {
         dusk::lastFrameAuroraStats = *aurora_get_stats();
         mDoGph_gInf_c::updateRenderSize();
 
+#ifndef DUSK_RECKO_HOST_LINKED
         dusk::ui::update();
+#endif
 
         const auto timing = dusk::game_clock::advance();
         rate_scale = aurora::time::scale();
@@ -407,6 +420,7 @@ void main01(void) {
         dusk::discord::update_presence();
 #endif
 
+#ifndef DUSK_RECKO_HOST_LINKED
         static Limiter main_loop_limiter;
         static double last_fps_setting = 0.0;
         static Limiter::duration_t target_ns = 0;
@@ -428,11 +442,14 @@ void main01(void) {
         } else {
             main_loop_limiter.Reset();
         }
+#endif
     } while (dusk::IsRunning);
 
     exit:;
     dusk::mods::ModLoader::instance().shutdown();
+#ifndef DUSK_RECKO_HOST_LINKED
     dusk::ui::shutdown();
+#endif
 }
 
 static bool IsBackendAvailable(AuroraBackend backend) {
@@ -774,7 +791,9 @@ int game_main(int argc, char* argv[]) {
         config.mem2Size = 24 * 1024 * 1024;
         config.allowJoystickBackgroundEvents = dusk::getSettings().game.allowBackgroundInput;
         config.pauseOnFocusLost = dusk::getSettings().game.pauseOnFocusLost;
+#ifndef DUSK_RECKO_HOST_LINKED
         config.imGuiInitCallback = &aurora_imgui_init_callback;
+#endif
         config.allowTextureDumps = false;
         auroraInfo = aurora_initialize(argc, argv, &config);
     }
@@ -804,7 +823,9 @@ int game_main(int argc, char* argv[]) {
 
     // Run ImGui UI loop if Aurora couldn't initialize a backend
     if (auroraInfo.backend == BACKEND_NULL) {
+#ifndef DUSK_RECKO_HOST_LINKED
         launchUILoop();
+#endif
         borealis::shutdown();
         borealis::sentry::shutdown();
         borealis::log::shutdown();
@@ -824,12 +845,14 @@ int game_main(int argc, char* argv[]) {
     }
 
     dusk::texture_replacements::reload();
+#ifndef DUSK_RECKO_HOST_LINKED
     dusk::ui::initialize();
     dusk::ui::apply_scale();
     dusk::ui::push_document(std::make_unique<dusk::ui::Overlay>(), true, true);
     dusk::ui::push_document(std::make_unique<dusk::ui::TouchControls>(), false, true);
     dusk::ui::push_document(std::make_unique<dusk::ui::MenuBar>(), false);
     dusk::ui::push_document(std::make_unique<dusk::ui::CommandConsole>(), false);
+#endif
 
     // Invalidate a bad saved isoPath so that Dusklight can't get blocked from starting up.
     // This is only a metadata check; full hash verification is handled by the prelaunch UI.
@@ -873,10 +896,12 @@ int game_main(int argc, char* argv[]) {
                     dvdPath);
                 forcePreLaunchUI = true;
             } else {
+#ifndef DUSK_RECKO_HOST_LINKED
                 dusk::getSettings().backend.isoPath.setValue(dvdLocation);
                 dusk::getSettings().backend.isoVerification.setValue(
                     dusk::DiscVerificationState::Unknown);
                 dusk::config::save();
+#endif
                 dusk::IsGameLaunched = true;
                 skipPreLaunchUI = true;
             }
@@ -916,6 +941,7 @@ int game_main(int argc, char* argv[]) {
     }
 
     if (!dvd_opened) {
+#ifndef DUSK_RECKO_HOST_LINKED
         if (dusk::getSettings().backend.isoPath.getValue().empty()) {
             forcePreLaunchUI = true;
         }
@@ -935,6 +961,7 @@ int game_main(int argc, char* argv[]) {
 
             // pre game launch ui main loop
             if (!launchUILoop()) {
+#endif
                 borealis::shutdown();
                 borealis::sentry::shutdown();
                 borealis::log::shutdown();
@@ -943,10 +970,13 @@ int game_main(int argc, char* argv[]) {
 #if BOREALIS_HAS_DISCORD
                 dusk::discord::shutdown();
 #endif
+#ifndef DUSK_RECKO_HOST_LINKED
                 dusk::ui::shutdown();
+#endif
                 dusk::config::shutdown();
                 aurora_shutdown();
                 return 0;
+#ifndef DUSK_RECKO_HOST_LINKED
             }
         }
 
@@ -966,6 +996,7 @@ int game_main(int argc, char* argv[]) {
         }
 
         dusk::IsGameLaunched = true;
+#endif
     }
 
     dusk::version::init();
@@ -1000,6 +1031,7 @@ int game_main(int argc, char* argv[]) {
         mods_init(dusk::ConfigPath / "mods");
     }
 
+#ifndef DUSK_RECKO_HOST_LINKED
     if (!skipPreLaunchUI && showPrelaunchAfterInit) {
         dusk::ui::push_document(std::make_unique<dusk::ui::Prelaunch>(), true);
     }
@@ -1023,6 +1055,7 @@ int game_main(int argc, char* argv[]) {
     if (!dusk::getSettings().backend.wasPresetChosen) {
         dusk::ui::push_document(std::make_unique<dusk::ui::PresetWindow>());
     }
+#endif
 
     OSReport("Starting main01 (Game Loop)...\n");
 
@@ -1048,7 +1081,9 @@ int game_main(int argc, char* argv[]) {
     dusk::discord::shutdown();
 #endif
     dusk::audio::Shutdown();
+#ifndef DUSK_RECKO_HOST_LINKED
     dusk::ui::shutdown();
+#endif
     dusk::texture_replacements::shutdown();
     dusk::config::shutdown();
     aurora_shutdown();
