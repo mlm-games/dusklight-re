@@ -1259,6 +1259,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "console-ui"
+version = "0.1.0"
+dependencies = [
+ "console-host",
+ "glam 0.34.3",
+ "repose-core",
+ "repose-ui",
+ "scraper",
+ "web-time",
+]
+
+[[package]]
 name = "console_error_panic_hook"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1796,6 +1808,7 @@ dependencies = [
  "console-host",
  "console-input",
  "console-save-systems",
+ "console-ui",
  "futures-lite",
  "gc-memcard",
  "glam 0.34.3",

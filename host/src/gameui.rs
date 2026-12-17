@@ -16,16 +16,8 @@ use widgets::*;
 use options::{settings_view, tuner_view};
 pub use options::language;
 
-pub const TEXT: Color = Color(224, 219, 200, 255);
-pub const WHITE: Color = Color(255, 255, 255, 255);
-pub const BLACK: Color = Color(0, 0, 0, 255);
-pub const ACCENT: Color = Color(194, 164, 45, 255);
-pub const MUTED: Color = Color(166, 160, 155, 255);
-const BORDER: Color = Color(146, 135, 91, 255);
-const POPUP_BG: Color = Color(21, 22, 16, 230);
-const ROW_BG: Color = Color(17, 16, 10, 51);
-const ROW_HOVER: Color = Color(204, 184, 119, 51);
-const ROW_PRESSED: Color = Color(204, 184, 119, 102);
+pub use console_ui::theme::{ACCENT, BLACK, MUTED, TEXT, WHITE};
+use console_ui::theme::{BORDER, POPUP_BG, ROW_BG, ROW_HOVER, ROW_PRESSED};
 
 #[derive(Clone, Debug)]
 pub enum Panel {

@@ -1225,38 +1225,7 @@ fn settings_row(label: String, on_click: impl Fn() + 'static) -> View {
     )
 }
 
-pub fn controller_warning() -> View {
-    Column(
-        Modifier::new()
-            .gap(8.dp())
-            .padding_values(PaddingValues {
-                left: 24.dp(),
-                right: 24.dp(),
-                top: 18.dp(),
-                bottom: 18.dp(),
-            })
-            .background(Color(21, 22, 16, 204))
-            .border(1.dp(), Color(146, 135, 91, 255), 14.dp())
-            .clip_rounded(14.dp())
-            .width(440.dp()),
-    )
-    .child(vec![
-        Row(Modifier::new().gap(18.dp())).child(vec![
-            Text("No Device Assigned".to_string())
-                .font_family("Fira Sans Condensed")
-                .font_weight(FontWeight::BOLD)
-                .size(16.sp())
-                .color(Color(194, 164, 45, 255))
-                .single_line(),
-            icon("\u{e002}", 18.0).color(ACCENT),
-        ]),
-        Text("Configure Port 1 in Settings.".to_string())
-            .font_family("Fira Sans")
-            .size(20.sp())
-            .color(TEXT)
-            .single_line(),
-    ])
-}
+pub use console_ui::widgets::controller_warning;
 
 pub fn log_control(text: &str) {
     if let Ok(path) = std::env::var("DUSK_CONTROL_LOG") {

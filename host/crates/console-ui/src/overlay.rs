@@ -1,5 +1,5 @@
-use crate::abi::HostInput;
-use crate::gameui::{ACCENT, TEXT, WHITE};
+use console_host::abi::HostInput;
+use crate::theme::{ACCENT, TEXT, WHITE};
 use repose_core::{Alignment, Color, FontWeight, Modifier, PaddingValues, UnitExt, View};
 use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 use std::collections::VecDeque;
@@ -181,7 +181,7 @@ impl Overlay {
                 .child(input_pad_view(input, gyro, hud.show_gyro)));
         }
         if hud.controller_warning {
-            let warning = crate::ui::controller_warning();
+            let warning = crate::widgets::controller_warning();
             views.push(Box(Modifier::new().fill_max_size().padding(24.dp()).content_alignment(Alignment::BottomCenter)).child(warning));
         }
         if let Some((notice, start)) = &self.notice {

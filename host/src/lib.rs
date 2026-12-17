@@ -32,11 +32,11 @@ mod gameui;
 mod input_map;
 mod launcher;
 mod mods;
-mod overlay;
+pub use console_ui::overlay;
 mod touch;
 mod settings;
 mod storage;
-mod touch_menu;
+pub use console_ui::touch_menu;
 mod ui;
 mod window_settings;
 

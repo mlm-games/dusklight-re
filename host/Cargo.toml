@@ -33,6 +33,7 @@ recko-shared = ["dep:recko-gxapi"]
 
 [dependencies]
 console-host = { path = "crates/console-host" }
+console-ui = { path = "crates/console-ui" }
 repame-shell = "0.3.51"
 repose-core = "0.39.60"
 repose-render-wgpu = "0.39.60"
