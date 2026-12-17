@@ -408,6 +408,7 @@ fn dlsym_required(name: &str) -> *mut c_void {
 }
 
 pub fn init(width: u32, height: u32, disc: &std::path::Path) {
+    log::info!("host: bridge init {width}x{height} disc={}", disc.display());
     {
         let thread = GAME_THREAD.lock().unwrap();
         if thread.is_some() {

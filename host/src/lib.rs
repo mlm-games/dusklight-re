@@ -261,6 +261,7 @@ impl Host {
     }
 
     fn stop_game(&mut self) {
+        log::info!("host: stop_game (initialized={})", self.core_initialized);
         self.cancel_mod_requests();
         if std::mem::take(&mut self.core_initialized) {
             self.input_mapper.rumble(0, 0, 0, 0);
@@ -281,6 +282,7 @@ impl Host {
         }
         self.back_available.set(self.can_handle_back());
         if crate::take_return_to_prelaunch() {
+            log::info!("host: return_to_prelaunch requested");
             self.return_to_prelaunch_ui();
         }
         if self.core_initialized && self.core.finished() {
@@ -296,6 +298,7 @@ impl Host {
         if !self.core_initialized && !self.prelaunch && ready
             && let Some(disc) = &self.launcher.active
         {
+            log::info!("host: initializing core");
             self.core.init(self.pending_size.0, self.pending_size.1, disc);
             self.core_initialized = true;
         }
@@ -492,6 +495,7 @@ impl Host {
     }
 
     fn return_to_prelaunch_ui(&mut self) {
+        log::info!("host: return_to_prelaunch_ui (core_initialized={})", self.core_initialized);
         self.editor = None;
         self.panel_stack.clear();
         self.panel_data.modal = None;

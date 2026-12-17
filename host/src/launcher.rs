@@ -81,6 +81,8 @@ impl Host {
         let explicit_disc = std::env::var_os("DUSK_DISC_PATH").is_some();
         self.prelaunch = self.panel_data.modal.is_some() || self.launcher.image.is_none() || (!explicit_disc && std::env::var("DUSK_SCREEN")
             .map_or(!self.setting_bool("backend.skipPreLaunchUI"), |value| value != "game"));
+        log::info!("host: launch state prelaunch={} explicit_disc={explicit_disc} modal={} image={}",
+            self.prelaunch, self.panel_data.modal.is_some(), self.launcher.image.is_some());
         if !self.prelaunch {
             self.play();
         }
@@ -260,6 +262,8 @@ impl Host {
     }
 
     pub(crate) fn play(&mut self) {
+        log::info!("host: play() prelaunch={} image={} verification={} pending={}", self.prelaunch,
+            self.launcher.image.is_some(), self.launcher.verification.is_some(), self.launcher.pending.is_some());
         if self.launcher.verification.is_some() || self.disc_pick_rx.is_some() || self.launcher.pending.is_some() {
             return;
         }
@@ -284,5 +288,6 @@ impl Host {
         self.launcher.active = Some(image.path.clone());
         self.launcher.card_type = Some(self.setting_i64("backend.cardFileType"));
         self.prelaunch = false;
+        log::info!("host: play() starting core with {image:?}");
     }
 }
