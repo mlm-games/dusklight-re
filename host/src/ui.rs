@@ -54,6 +54,10 @@ pub fn install_fonts() {
     });
 }
 
+pub fn density(sched: &repose_core::runtime::Scheduler) -> f32 {
+    (sched.scale * repose_core::locals::ui_scale().0).max(0.0001)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     SelectDiscOrPlay,
@@ -90,14 +94,6 @@ pub struct State {
     pub current_mode: Rc<RefCell<String>>,
     pub can_cycle: Rc<Cell<bool>>,
     pub mods_ready: Rc<Cell<bool>>,
-    pub validation: Rc<Cell<i32>>,
-    pub pending_validation: Rc<Cell<i32>>,
-    pub pending_disc_path: Rc<RefCell<String>>,
-    pub error_string: Rc<RefCell<String>>,
-    pub language_notice: Rc<Cell<bool>>,
-    pub lang_unavailable: Rc<RefCell<String>>,
-    pub lang_current: Rc<RefCell<String>>,
-    pub restart_pending: Rc<Cell<bool>>,
     pub touch_snap: Rc<Cell<crate::touch::TouchSnapshot>>,
     pub icons: Rc<RefCell<std::collections::HashMap<u32, (u64, u32, u32, Vec<u8>)>>>,
     pub icon_handles: Rc<RefCell<std::collections::HashMap<u32, (u64, ImageHandle)>>>,
@@ -281,14 +277,15 @@ pub fn view(
     assets: &Assets,
     state: &State,
     elapsed: f32,
+    show_warning: bool,
 ) -> View {
     let elapsed = std::env::var("DUSK_INTRO_TIME")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
         .unwrap_or(elapsed);
     let fade = body_alpha(elapsed);
-    let window_dp_w = sched.size.0 as f32 / sched.scale;
-    let window_dp_h = sched.size.1 as f32 / sched.scale;
+    let window_dp_w = sched.size.0 as f32 / density(sched);
+    let window_dp_h = sched.size.1 as f32 / density(sched);
     let mobile = window_dp_h <= 640.0;
     let mirrored = env_or("DUSK_MIRRORED", "0") == "1";
     let width = menu_width(window_dp_w);
@@ -357,12 +354,12 @@ pub fn view(
         Column(Modifier::new().gap(4.dp()).width(hero_layout_w.dp())).child(vec![eyebrow, logo])
     };
     apply_intro(&mut hero, elapsed, 0.1);
-    let play_label = if disc_status == "none" {
+    let play_label = if matches!(disc_status, "none" | "bad") {
         "Select Disc Image".to_string()
     } else {
         let current = state.current_mode.borrow().clone();
         let modes = state.modes.borrow();
-        if current.is_empty() {
+        if current.is_empty() || current == "vanilla" {
             "Play".to_string()
         } else {
             modes
@@ -377,7 +374,7 @@ pub fn view(
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let disabled = i == 2 && !state.mods_ready.get();
+            let disabled = i == 2 && !state.mods_ready.get() || i == 0 && disc_status == "verifying";
             let mut button = button(
                 i,
                 label.to_string(),
@@ -568,8 +565,7 @@ pub fn view(
             .child(version_info),
         );
     }
-    let panel = state.panel.borrow().clone();
-    if !cfg!(target_os = "android") && sched.gamepads.is_empty() && panel.is_empty() {
+    if show_warning {
         children.push(
             Box(Modifier::new()
                 .absolute()
@@ -964,7 +960,7 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
     }
     if snap.ctrl_visible[CTRL_L] {
         children.push(pill_button(
-            snap.ctrl_rect[CTRL_L],
+            scaled_rect(snap.ctrl_rect[CTRL_L], if snap.ctrl_pressed[CTRL_L] { 0.94 } else { 1.0 }),
             "L",
             snap.ctrl_pressed[CTRL_L],
             snap.l_active,
@@ -976,7 +972,7 @@ pub fn touch_overlay(state: &State, ctx: &RenderContext, dp_w: f32, dp_h: f32) -
     }
     if snap.ctrl_visible[CTRL_R] {
         children.push(pill_button(
-            snap.ctrl_rect[CTRL_R],
+            scaled_rect(snap.ctrl_rect[CTRL_R], if snap.ctrl_pressed[CTRL_R] { 0.94 } else { 1.0 }),
             "R",
             snap.ctrl_pressed[CTRL_R],
             false,
@@ -1040,7 +1036,7 @@ pub fn touch_editor(
         let props = crate::touch::ControlProps::from(entry);
         let rect = crate::touch::resolve_layout(&props, dp_w, dp_h);
         let selected = editor.selected == Some(i);
-        let label = match entry.control {
+        let label = match entry.control.unwrap_or(usize::MAX) {
             0 => "A",
             1 => "B",
             2 => "X",
@@ -1124,7 +1120,7 @@ pub fn touch_editor(
     let save_a = activation.clone();
     let reset_a = activation.clone();
     let cancel_a = activation.clone();
-    let reset_label = if editor.confirm_reset { "Confirm reset?" } else { "Reset" };
+    let reset_label = "Reset";
     children.push(
         Box(Modifier::new()
             .absolute()
@@ -1215,7 +1211,7 @@ fn settings_row(label: String, on_click: impl Fn() + 'static) -> View {
     )
 }
 
-fn controller_warning() -> View {
+pub fn controller_warning() -> View {
     Column(
         Modifier::new()
             .gap(8.dp())

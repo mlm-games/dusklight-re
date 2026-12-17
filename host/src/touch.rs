@@ -1,3 +1,9 @@
+use console_input as pad;
+use glam::Vec2;
+use repose_core::input::PointerEventKind;
+use serde_json::{Value, json};
+use web_time::{Duration, Instant};
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct TouchRect {
@@ -61,24 +67,355 @@ impl Default for TouchSnapshot {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct TouchLayoutEntry {
-    pub id: [u8; 24],
+    pub id: &'static str,
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
     pub scale: f32,
     pub anchor: i32,
-    pub control: i32,
-    pub has_control: i32,
+    pub control: Option<usize>,
 }
 
 impl TouchLayoutEntry {
     pub fn id_str(&self) -> &str {
-        let end = self.id.iter().position(|&b| b == 0).unwrap_or(self.id.len());
-        std::str::from_utf8(&self.id[..end]).unwrap_or("")
+        self.id
+    }
+
+    fn load(&mut self, props: &Value) -> Option<()> {
+        let number = |key: &str| props[key].as_f64().map(|n| n as f32).filter(|v| v.is_finite());
+        let anchor = props["anchor"].as_str()?;
+        let next = Self {
+            x: number("x")?,
+            y: number("y")?,
+            w: number("w")?,
+            h: number("h")?,
+            scale: number("scale")?,
+            anchor: ANCHORS.iter().position(|&s| s == anchor)? as i32,
+            ..*self
+        };
+        if next.w > 0.0 && next.h > 0.0 && next.scale > 0.0
+            && (next.w * next.scale).is_finite() && (next.h * next.scale).is_finite()
+        {
+            *self = next;
+        }
+        Some(())
+    }
+}
+
+const ANCHORS: [&str; 9] = ["none", "top", "left", "bottom", "right", "topLeft", "topRight", "bottomLeft", "bottomRight"];
+const L: usize = 5;
+const R: usize = 6;
+const FIRST_PERSON: usize = 7;
+const MAP: usize = 10;
+const BAR: [usize; 4] = [8, FIRST_PERSON, MAP, 9];
+const BUTTONS: [u16; 12] = [
+    pad::BUTTON_A, pad::BUTTON_B, pad::BUTTON_X, pad::BUTTON_Y, pad::TRIGGER_Z,
+    0, pad::TRIGGER_R, 0, pad::BUTTON_UP, pad::BUTTON_START, 0, pad::BUTTON_START,
+];
+
+pub fn layout(saved: &Value) -> Vec<TouchLayoutEntry> {
+    [
+        ("triggerL", 24., 18., 78., 46., ANCHOR_TOP_LEFT, Some(L)),
+        ("triggerR", 24., 18., 78., 46., ANCHOR_TOP_RIGHT, Some(R)),
+        ("buttonZ", 24., 72., 78., 46., ANCHOR_TOP_RIGHT, Some(4)),
+        ("actionBar", 56., 0., 230., 46., ANCHOR_BOTTOM_LEFT, None),
+        ("skip", 24., 18., 64., 46., ANCHOR_TOP_RIGHT, Some(11)),
+        ("buttonY", 124., 138., 58., 58., ANCHOR_BOTTOM_RIGHT, Some(3)),
+        ("buttonX", 28., 144., 58., 58., ANCHOR_BOTTOM_RIGHT, Some(2)),
+        ("buttonB", 158., 48., 58., 58., ANCHOR_BOTTOM_RIGHT, Some(1)),
+        ("buttonA", 62., 64., 74., 74., ANCHOR_BOTTOM_RIGHT, Some(0)),
+    ].into_iter().map(|(id, x, y, w, h, anchor, control)| {
+        let mut entry = TouchLayoutEntry { id, x, y, w, h, anchor, control, scale: 1.0 };
+        if saved["version"] == 1 {
+            entry.load(&saved["controls"][id]);
+        }
+        entry
+    }).collect()
+}
+
+pub fn save_layout(entries: &[TouchLayoutEntry]) -> Value {
+    let mut controls = json!({});
+    for e in entries {
+        controls[e.id] = json!({
+            "x": e.x, "y": e.y, "w": e.w, "h": e.h, "scale": e.scale,
+            "anchor": ANCHORS[e.anchor as usize],
+        });
+    }
+    json!({"version": 1, "controls": controls})
+}
+
+impl TouchRect {
+    fn contains(self, p: Vec2) -> bool {
+        p.x >= self.l && p.y >= self.t && p.x < self.l + self.w && p.y < self.t + self.h
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    id: u64,
+    start: Instant,
+    sampled: bool,
+    held: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    id: u64,
+    start: Vec2,
+    current: Vec2,
+}
+
+#[derive(Default)]
+struct Target {
+    pressed: bool,
+    latched: bool,
+    manual: bool,
+    last_tap: Option<Instant>,
+}
+
+impl Target {
+    fn active(&self) -> bool {
+        self.pressed || self.latched || self.manual
+    }
+
+    fn press(&mut self, mode: i64, locked: bool, now: Instant) {
+        let toggle = mode == 2 || mode == 0 && (self.latched || self.manual ||
+            !locked && self.last_tap.is_some_and(|tap| now - tap <= Duration::from_millis(300)));
+        *self = Self { pressed: !toggle, manual: toggle && !self.active(), ..Self::default() };
+    }
+
+    fn release(&mut self, press: Press, now: Instant) {
+        if self.pressed {
+            self.last_tap = (now - press.start <= Duration::from_millis(300)).then_some(now);
+            self.pressed = false;
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Context {
+    pub menu: bool,
+    pub aiming: bool,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+#[derive(Default)]
+pub struct Gestures {
+    pub camera: Vec2,
+    pub pointer: Vec<(Vec2, i32)>,
+    pub actions: u8,
+}
+
+#[derive(Default)]
+pub struct Controls {
+    pub entries: Vec<TouchLayoutEntry>,
+    pub snapshot: TouchSnapshot,
+    pub gestures: Gestures,
+    context: Context,
+    presses: [Option<Press>; 12],
+    target: Target,
+    movement: Option<Drag>,
+    camera: Option<Drag>,
+    pointer: Option<u64>,
+    taps: u16,
+    mode: i64,
+}
+
+impl Controls {
+    pub fn reset(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        *self = Self { entries, ..Self::default() };
+    }
+
+    pub fn prepare(&mut self, mut snap: TouchSnapshot, context: Context, width: f32, height: f32, mode: i64) {
+        if mode != self.mode || !snap.ctrl_visible[L] {
+            self.target = Target::default();
+        }
+        self.mode = mode;
+        self.context = context;
+        snap.doc_w = width;
+        snap.doc_h = height;
+        snap.stick_radius = 62.;
+        snap.knob_radius = 24.;
+        for entry in &self.entries {
+            let rect = resolve_layout(&ControlProps::from(entry), width, height);
+            match entry.control {
+                Some(index) => snap.ctrl_rect[index] = rect,
+                None => snap.action_bar_rect = rect,
+            }
+        }
+        for i in BAR {
+            snap.ctrl_visible[i] = snap.action_bar_visible;
+        }
+        for (index, press) in self.presses.iter_mut().enumerate() {
+            if !snap.visible || !snap.ctrl_visible[index] {
+                *press = None;
+            }
+        }
+        if !snap.visible {
+            self.target = Target::default();
+            self.taps = 0;
+        } else if mode == 0 {
+            self.target.latched = snap.l_active && (self.target.pressed || self.target.latched);
+        }
+        if !snap.visible || context.menu {
+            self.movement = None;
+            self.camera = None;
+            self.gestures.camera = Vec2::ZERO;
+        } else if context.aiming && !snap.stick_cstick && let Some(drag) = self.movement.take() {
+            self.camera.get_or_insert(Drag { start: drag.current, ..drag });
+        }
+        if !context.menu {
+            self.pointer = None;
+        }
+        self.snapshot = snap;
+    }
+
+    fn hit(&self, point: Vec2) -> Option<usize> {
+        let snap = &self.snapshot;
+        for entry in self.entries.iter().rev() {
+            if let Some(i) = entry.control {
+                if snap.ctrl_visible[i] && snap.ctrl_rect[i].contains(point) {
+                    return Some(i);
+                }
+            } else if snap.action_bar_visible && snap.action_bar_rect.contains(point) {
+                let bar = snap.action_bar_rect;
+                return Some(BAR[(((point.x - bar.l) * 4. / bar.w) as usize).min(3)]);
+            }
+        }
+        None
+    }
+
+    pub fn event(&mut self, id: u64, kind: PointerEventKind, pixels: Vec2, scale: f32, now: Instant) {
+        let point = pixels / scale;
+        let snap = &self.snapshot;
+        match kind {
+            PointerEventKind::Down(_) => {
+                if snap.visible && let Some(i) = self.hit(point) {
+                    if self.presses[i].is_none() {
+                        self.presses[i] = Some(Press { id, start: now, sampled: false, held: false });
+                        if i == L {
+                            self.target.press(self.mode, snap.l_active, now);
+                        }
+                    }
+                    return;
+                }
+                if self.context.menu {
+                    if self.pointer.is_none() {
+                        self.pointer = Some(id);
+                        self.gestures.pointer.push((pixels, 1));
+                    }
+                    return;
+                }
+                if !snap.visible {
+                    return;
+                }
+                let analog = point.y >= self.context.top / scale + 92.
+                    && point.y <= snap.doc_h - self.context.bottom / scale - 30.;
+                let left = analog && point.x < snap.doc_w * 0.46;
+                let drag = Drag { id, start: point, current: point };
+                if left && (!self.context.aiming || snap.stick_cstick) {
+                    self.movement.get_or_insert(drag);
+                } else if self.context.aiming || analog && point.x > snap.doc_w * 0.52 {
+                    self.camera.get_or_insert(drag);
+                }
+            }
+            PointerEventKind::Move => {
+                if self.pointer == Some(id) {
+                    self.gestures.pointer.push((pixels, 0));
+                }
+                if let Some(drag) = &mut self.movement && drag.id == id {
+                    drag.current = point;
+                }
+                if let Some(drag) = &mut self.camera && drag.id == id {
+                    self.gestures.camera += point - drag.current;
+                    drag.current = point;
+                }
+            }
+            PointerEventKind::Up(_) | PointerEventKind::Cancel => {
+                let cancel = matches!(kind, PointerEventKind::Cancel);
+                if self.pointer == Some(id) {
+                    self.pointer = None;
+                    self.gestures.pointer.push((pixels, if cancel { 3 } else { 2 }));
+                }
+                for drag in [&mut self.movement, &mut self.camera] {
+                    if drag.is_some_and(|d| d.id == id) {
+                        *drag = None;
+                    }
+                }
+                if let Some(i) = self.presses.iter().position(|p| p.is_some_and(|p| p.id == id)) {
+                    let press = self.presses[i].take().unwrap();
+                    if !cancel && !press.held {
+                        if !press.sampled {
+                            self.taps |= BUTTONS[i];
+                            if i == L && self.target.pressed {
+                                self.taps |= pad::TRIGGER_L;
+                            }
+                        }
+                        match i {
+                            FIRST_PERSON => self.gestures.actions |= 1,
+                            MAP if now - press.start >= Duration::from_millis(450) => self.gestures.actions |= 1 << 3,
+                            MAP => self.gestures.actions |= 1 << 2,
+                            _ => {}
+                        }
+                    }
+                    if i == L {
+                        if cancel {
+                            self.target = Target::default();
+                        } else {
+                            self.target.release(press, now);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn sample(&mut self, now: Instant) -> pad::PadStatus {
+        let mut status = pad::PadStatus { button: std::mem::take(&mut self.taps), ..Default::default() };
+        let snap = &mut self.snapshot;
+        for (i, press) in self.presses.iter_mut().enumerate() {
+            snap.ctrl_pressed[i] = press.is_some();
+            if let Some(press) = press {
+                status.button |= BUTTONS[i];
+                press.sampled = true;
+                if i == MAP && !press.held && now - press.start >= Duration::from_millis(450) {
+                    self.gestures.actions |= 1 << 3;
+                    press.held = true;
+                }
+            }
+        }
+        snap.l_active |= self.target.active();
+        if self.target.active() {
+            status.button |= pad::TRIGGER_L;
+        }
+        if status.button & pad::TRIGGER_L != 0 {
+            status.trigger_left = 180;
+        }
+        if status.button & pad::TRIGGER_R != 0 {
+            status.trigger_right = 180;
+        }
+        snap.stick_active = self.movement.is_some();
+        if let Some(drag) = self.movement {
+            let delta = (drag.current - drag.start).clamp_length_max(snap.stick_radius);
+            snap.stick_cx = drag.start.x;
+            snap.stick_cy = drag.start.y;
+            snap.knob_cx = drag.start.x + delta.x;
+            snap.knob_cy = drag.start.y + delta.y;
+            let x = pad::axis_f32_to_i8(delta.x / snap.stick_radius);
+            let y = pad::axis_f32_to_i8(-delta.y / snap.stick_radius);
+            if snap.stick_cstick {
+                (status.substick_x, status.substick_y) = (x, y);
+            } else {
+                (status.stick_x, status.stick_y) = (x, y);
+            }
+        }
+        status
     }
 }
 
@@ -263,7 +600,65 @@ pub struct EditorState {
     pub entries: Vec<TouchLayoutEntry>,
     pub selected: Option<usize>,
     pub drag: Option<EditorDrag>,
-    pub confirm_reset: bool,
+}
+
+impl TouchLayoutEntry {
+    fn apply_props(&mut self, props: ControlProps) {
+        self.x = props.x;
+        self.y = props.y;
+        self.w = props.w;
+        self.h = props.h;
+        self.scale = props.scale;
+        self.anchor = props.anchor;
+    }
+}
+
+impl EditorState {
+    pub fn cancel_drag(&mut self) {
+        if let Some(drag) = self.drag.take() {
+            self.entries[drag.index].apply_props(drag.start_props);
+        }
+    }
+
+    fn begin_drag(&mut self, touch_id: u64, pointer: [f32; 2], w: f32, h: f32) {
+        let rect = |index: usize| resolve_layout(&ControlProps::from(&self.entries[index]), w, h);
+        let handle = self.selected.and_then(|i| {
+            handle_centers(rect(i)).into_iter().find_map(|(handle, center)| {
+                (Vec2::from(pointer).distance_squared(center.into()) <= 256.).then_some((i, handle))
+            })
+        });
+        let target = handle.or_else(|| (0..self.entries.len()).rev().find_map(|i| {
+            let r = rect(i);
+            ((r.l - 4. ..= r.l + r.w + 4.).contains(&pointer[0])
+                && (r.t - 4. ..= r.t + r.h + 4.).contains(&pointer[1])).then_some((i, EditHandle::Move))
+        }));
+        self.selected = target.map(|(index, _)| index);
+        self.drag = target.map(|(index, handle)| EditorDrag {
+            index, handle, touch_id, start_pointer: pointer, start_visual: rect(index),
+            start_props: ControlProps::from(&self.entries[index]), dragging: false,
+        });
+    }
+
+    pub fn event(&mut self, id: u64, kind: PointerEventKind, point: [f32; 2], w: f32, h: f32) {
+        if matches!(kind, PointerEventKind::Down(_)) && self.drag.is_none() {
+            self.begin_drag(id, point, w, h);
+            return;
+        }
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.touch_id == id) else { return };
+        if kind == PointerEventKind::Cancel {
+            self.cancel_drag();
+            return;
+        }
+        drag.dragging |= Vec2::from(point).distance_squared(drag.start_pointer.into()) > 36.;
+        if drag.dragging {
+            let entry = &mut self.entries[drag.index];
+            let (rect, props) = rect_for_edit(drag.handle, drag.start_visual, &drag.start_props, point,
+                drag.start_pointer, entry.id_str(), w, h);
+            let rect = clamp_visual_rect(entry.id_str(), rect, w, h);
+            entry.apply_props(encode_props(edited_props(drag.handle, rect, props), rect, w, h));
+        }
+        if matches!(kind, PointerEventKind::Up(_)) { self.drag = None; }
+    }
 }
 
 pub fn rect_for_edit(

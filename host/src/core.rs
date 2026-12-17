@@ -3,89 +3,44 @@ use crate::abi::HostInput;
 #[cfg(not(feature = "real-core"))]
 use crate::abi::{self, HostInput};
 
-pub trait Core {
-    fn init(&mut self, width: u32, height: u32);
-    fn tick(&mut self, input: &HostInput, dt_secs: f64);
-    fn frame(&mut self, out: &mut Vec<u8>) -> (u32, u32);
-    fn shutdown(&mut self);
-    fn finished(&self) -> bool { false }
-    fn touch(&self, _id: u64, _phase: u32, _x: f32, _y: f32) {}
-    fn gyro(&mut self, _angular_velocity: glam::Vec3) {}
-    fn accel(&mut self, _acceleration: glam::Vec3) {}
-    fn toggle_menu(&self) {}
-    /// Hands the core's audio entry points to the host's output device.
-    fn ensure_audio(&mut self) {}
-    /// Moves the core to a window size it was not created with.
-    fn resize(&mut self, _width: u32, _height: u32) {}
-    /// The window size the core is rendering at.
-    fn size(&self) -> (u32, u32) { (0, 0) }
+use console_host::Game;
+
+pub trait Core: Game {
     fn touch_snapshot(&self) -> Option<crate::touch::TouchSnapshot> { None }
+    fn set_touch_layout(&self, _layout: Option<&crate::touch::TouchSnapshot>) {}
     fn touch_icon(&self, _which: u32) -> Option<(u64, u32, u32, Vec<u8>)> { None }
-    fn touch_layout_begin(&self) {}
-    fn touch_layout_all(&self) -> Vec<crate::touch::TouchLayoutEntry> { Vec::new() }
-    fn touch_layout_set(&self, _index: u32, _entry: &crate::touch::TouchLayoutEntry) {}
-    fn touch_layout_commit(&self) {}
-    fn touch_layout_cancel(&self) {}
-    fn touch_layout_reset_working(&self) {}
-    fn settings_snapshot(&self) -> Option<serde_json::Value> { None }
-    fn settings_set(&self, _name: &str, _value: &serde_json::Value) -> bool { false }
-    fn settings_save(&self) {}
-    fn prelaunch_info(&self) -> Option<serde_json::Value> { None }
-    fn prelaunch_set_disc(&self, _path: &str) -> bool { false }
-    fn prelaunch_cycle_mode(&self, _delta: i32) -> bool { false }
-    fn prelaunch_confirm_mismatch(&self) -> bool { false }
-    fn prelaunch_try_play(&self) -> i32 { 0 }
+    fn settings_changed(&self, _changes: &crate::preferences::Changes) {}
+    fn touch_context(&self) -> crate::touch::Context { Default::default() }
+    fn gestures(&self, _events: crate::touch::Gestures) {}
     fn reset_run(&self) {}
-    fn mods_snapshot(&self) -> Option<serde_json::Value> { None }
-    fn mod_set_enabled(&self, _id: &str, _on: bool) {}
-    fn mod_uninstall(&self, _id: &str) {}
-    fn mod_install(&self, _path: &str) {}
-    fn mod_reload(&self, _id: &str) {}
-    fn queue_action(&self, _key: &str, _action: i32) {}
-    fn catalog_fetch(&self, _search: &str, _category: &str, _sort: i32, _page: i32) {}
-    fn catalog_poll(&self) -> Option<serde_json::Value> { None }
-    fn catalog_detail_start(&self, _id: &str) {}
-    fn catalog_detail_poll(&self) -> Option<serde_json::Value> { None }
-    fn catalog_install(&self) -> bool { false }
-    fn console_exec(&self, _cmd: &str) -> Vec<String> { Vec::new() }
+    fn console_exec(&self, _cmd: String) {}
+    fn console_lines(&self) -> Vec<String> { Vec::new() }
     fn console_history(&self) -> Vec<String> { Vec::new() }
     fn logs_tail(&self, _count: i32) -> Option<serde_json::Value> { None }
     fn logs_clear(&self) {}
-    fn saves_snapshot(&self) -> Option<serde_json::Value> { None }
-    fn save_delete(&self, _name: &str) -> Option<serde_json::Value> { None }
-    fn save_export(&self, _name: &str, _include_mods: bool, _dest: &str) -> Option<serde_json::Value> { None }
-    fn save_import(&self, _name: &str, _src: &str, _mod_action: i32) -> Option<serde_json::Value> { None }
-    fn save_backup_create(&self, _name: &str) -> Option<serde_json::Value> { None }
-    fn save_backups(&self, _name: &str) -> Option<serde_json::Value> { None }
-    fn save_backup_restore(&self, _name: &str, _path: &str) -> Option<serde_json::Value> { None }
-    fn save_backup_delete(&self, _name: &str, _path: &str) -> Option<serde_json::Value> { None }
     fn warp_stages(&self) -> Option<serde_json::Value> { None }
-    fn warp_go(&self, _file: &str, _point: i32, _room: i32, _layer: i32) -> bool { false }
-    fn binds_snapshot(&self) -> Option<serde_json::Value> { None }
-    fn bind_set(&self, _port: i32, _action: i32, _value: i32) -> bool { false }
-    fn bind_clear_port(&self, _port: i32) -> bool { false }
-    fn toasts_snapshot(&self) -> Option<serde_json::Value> { None }
+    fn warp_go(&self, _file: String, _point: i32, _room: i32, _layer: i32) {}
     fn achievements_snapshot(&self) -> Option<serde_json::Value> { None }
     fn achievement_clear(&self, _key: &str) {}
     fn achievements_clear(&self) {}
     fn speedrun_active(&self) -> bool { false }
-    fn reset_game(&self) -> bool { false }
-    fn reset_to_prelaunch(&self) {}
-    fn quit_game(&self) {}
+    fn reset_game(&self, _prelaunch: bool) {}
     fn sentry_available(&self) -> bool { false }
     fn sentry_get(&self) -> i32 { -1 }
     fn sentry_set(&self, _on: bool) {}
     fn editor_snapshot(&self) -> Option<serde_json::Value> { None }
-    fn editor_set_string(&self, _key: &str, _value: &str) -> bool { false }
-    fn editor_set_number(&self, _key: &str, _value: i64) -> bool { false }
-    fn editor_set_bool(&self, _key: &str, _value: bool) -> bool { false }
-    fn editor_toggle_group(&self, _group: &str, _index: i32, _on: bool) -> bool { false }
-    fn editor_item_bit(&self, _item_id: i32, _on: bool) -> bool { false }
+    fn editor_set_string(&self, _key: String, _value: String) {}
+    fn editor_set_number(&self, _key: String, _value: i64) {}
+    fn editor_set_bool(&self, _key: String, _value: bool) {}
+    fn editor_toggle_group(&self, _group: String, _index: i32, _on: bool) {}
+    fn editor_item_bit(&self, _item_id: i32, _on: bool) {}
     fn editor_items_all(&self, _owned: bool) {}
-    fn editor_bug_toggle(&self, _species: i32, _field: i32, _on: bool) -> bool { false }
-    fn call_unit_str(&self, _sym: &[u8], _arg: &str) {}
+    fn editor_bug_toggle(&self, _species: i32, _field: i32, _on: bool) {}
     fn open_data_path(&self) {}
     fn restore_window_size(&self) {}
+    fn action_bindings(&self, _pressed: &[u16; 4], _available: &[u16; 4]) {}
+    fn set_safe_insets(&self, _left: i32, _top: i32, _right: i32, _bottom: i32) {}
+    fn set_virtual_pads(&self, _pads: &[Option<console_input::PadStatus>; 4]) {}
 }
 
 fn log_core_state(input: &HostInput) {
@@ -138,8 +93,11 @@ impl Default for MockCore {
 }
 
 #[cfg(not(feature = "real-core"))]
-impl Core for MockCore {
-    fn init(&mut self, width: u32, height: u32) {
+impl Core for MockCore {}
+
+#[cfg(not(feature = "real-core"))]
+impl Game for MockCore {
+    fn init(&mut self, width: u32, height: u32, disc: &std::path::Path) {
         self.width = width.max(1);
         self.height = height.max(1);
     }
@@ -195,21 +153,11 @@ impl Default for LinkedCore {
 }
 
 #[cfg(feature = "real-core")]
-unsafe extern "C" fn audio_fill_entry(out: *mut f32, frames: u32, channels: u32) {
-    crate::game_api::audio_fill(out, frames, channels);
-}
-
-#[cfg(feature = "real-core")]
-unsafe extern "C" fn audio_channels_entry() -> i32 {
-    crate::game_api::audio_channels()
-}
-
-#[cfg(feature = "real-core")]
-impl Core for LinkedCore {
-    fn init(&mut self, width: u32, height: u32) {
+impl Game for LinkedCore {
+    fn init(&mut self, width: u32, height: u32, disc: &std::path::Path) {
         self.width = width.max(1);
         self.height = height.max(1);
-        crate::bridge::init(self.width, self.height);
+        crate::bridge::init(self.width, self.height, disc);
     }
 
     fn tick(&mut self, input: &HostInput, _dt_secs: f64) {
@@ -242,13 +190,22 @@ impl Core for LinkedCore {
     }
 
     fn shutdown(&mut self) {
-        crate::audio::stop();
         crate::bridge::shutdown();
     }
 
-    fn ensure_audio(&mut self) {
-        crate::audio::bind(audio_fill_entry, audio_channels_entry);
-        crate::audio::ensure_output();
+    fn pause(&self, paused: bool) {
+        crate::bridge::pause(paused);
+    }
+
+    fn audio(&self) -> Option<console_host::audio::Source> {
+        Some(console_host::audio::Source {
+            channels: crate::game_api::audio_channels().try_into().ok()?,
+            sample_rate: 48000,
+            fill: |data, channels| {
+                let frames = data.len() / channels as usize;
+                crate::game_api::audio_fill(data.as_mut_ptr(), frames as u32, channels as u32);
+            },
+        })
     }
 
     fn gyro(&mut self, angular_velocity: glam::Vec3) {
@@ -262,59 +219,20 @@ impl Core for LinkedCore {
     fn finished(&self) -> bool {
         crate::bridge::finished()
     }
+}
 
-    fn touch(&self, id: u64, phase: u32, x: f32, y: f32) {
-        crate::bridge::touch(id, phase, x, y);
-    }
-
-    fn toggle_menu(&self) {
-        const SDL_SCANCODE_F1: u32 = 58;
-        crate::bridge::push_key(SDL_SCANCODE_F1, true);
-        crate::bridge::push_key(SDL_SCANCODE_F1, false);
-    }
-
+#[cfg(feature = "real-core")]
+impl Core for LinkedCore {
     fn touch_snapshot(&self) -> Option<crate::touch::TouchSnapshot> {
-        crate::bridge::touch_snapshot()
+        crate::bridge::controls::touch_snapshot()
+    }
+
+    fn set_touch_layout(&self, layout: Option<&crate::touch::TouchSnapshot>) {
+        crate::bridge::controls::set_layout(layout);
     }
 
     fn touch_icon(&self, which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
-        crate::bridge::touch_icon(which)
-    }
-
-    fn touch_layout_begin(&self) {
-        crate::bridge::touch_layout_begin();
-    }
-
-    fn touch_layout_all(&self) -> Vec<crate::touch::TouchLayoutEntry> {
-        crate::bridge::touch_layout_all()
-    }
-
-    fn touch_layout_set(&self, index: u32, entry: &crate::touch::TouchLayoutEntry) {
-        let _ = crate::bridge::touch_layout_set(index, entry);
-    }
-
-    fn touch_layout_commit(&self) {
-        crate::bridge::touch_layout_commit();
-    }
-
-    fn touch_layout_cancel(&self) {
-        crate::bridge::touch_layout_cancel();
-    }
-
-    fn touch_layout_reset_working(&self) {
-        crate::bridge::touch_layout_reset_working();
-    }
-
-    fn settings_snapshot(&self) -> Option<serde_json::Value> {
-        crate::game_api::settings_snapshot()
-    }
-
-    fn settings_set(&self, name: &str, value: &serde_json::Value) -> bool {
-        crate::game_api::settings_set(name, value)
-    }
-
-    fn settings_save(&self) {
-        crate::game_api::settings_save();
+        crate::bridge::controls::touch_icon(which)
     }
 
     fn open_data_path(&self) {
@@ -325,72 +243,36 @@ impl Core for LinkedCore {
         crate::game_api::restore_window_size();
     }
 
-    fn prelaunch_info(&self) -> Option<serde_json::Value> {
-        crate::game_api::prelaunch_info()
+    fn action_bindings(&self, pressed: &[u16; 4], available: &[u16; 4]) {
+        crate::bridge::action_bindings(pressed, available);
     }
 
-    fn prelaunch_set_disc(&self, path: &str) -> bool {
-        crate::game_api::prelaunch_set_disc(path)
+    fn set_safe_insets(&self, left: i32, top: i32, right: i32, bottom: i32) {
+        crate::bridge::set_safe_insets(left, top, right, bottom);
     }
 
-    fn prelaunch_cycle_mode(&self, delta: i32) -> bool {
-        crate::game_api::prelaunch_cycle_mode(delta)
+    fn set_virtual_pads(&self, pads: &[Option<console_input::PadStatus>; 4]) {
+        crate::bridge::set_virtual_pads(pads);
     }
 
-    fn prelaunch_confirm_mismatch(&self) -> bool {
-        crate::game_api::prelaunch_confirm_mismatch()
+    fn settings_changed(&self, changes: &crate::preferences::Changes) {
+        crate::game_api::queue_settings(changes);
     }
 
-    fn prelaunch_try_play(&self) -> i32 {
-        crate::game_api::prelaunch_try_play()
+    fn touch_context(&self) -> crate::touch::Context {
+        crate::bridge::touch_context()
     }
 
-    fn mods_snapshot(&self) -> Option<serde_json::Value> {
-        crate::game_api::mods_snapshot()
+    fn gestures(&self, events: crate::touch::Gestures) {
+        crate::bridge::gestures(events);
     }
 
-    fn mod_set_enabled(&self, id: &str, on: bool) {
-        crate::game_api::mod_set_enabled(id, on);
+    fn console_exec(&self, cmd: String) {
+        crate::bridge::console_exec(cmd)
     }
 
-    fn mod_uninstall(&self, id: &str) {
-        crate::game_api::mod_uninstall(id);
-    }
-
-    fn mod_install(&self, path: &str) {
-        crate::game_api::mod_install(path);
-    }
-
-    fn mod_reload(&self, id: &str) {
-        crate::game_api::mod_reload(id);
-    }
-
-    fn queue_action(&self, key: &str, action: i32) {
-        crate::game_api::queue_action(key, action);
-    }
-
-    fn catalog_fetch(&self, search: &str, category: &str, sort: i32, page: i32) {
-        crate::game_api::catalog_fetch(search, category, sort, page);
-    }
-
-    fn catalog_poll(&self) -> Option<serde_json::Value> {
-        Some(crate::game_api::catalog_poll())
-    }
-
-    fn catalog_detail_start(&self, id: &str) {
-        crate::game_api::catalog_detail_start(id);
-    }
-
-    fn catalog_detail_poll(&self) -> Option<serde_json::Value> {
-        Some(crate::game_api::catalog_detail_poll())
-    }
-
-    fn catalog_install(&self) -> bool {
-        crate::game_api::catalog_install()
-    }
-
-    fn console_exec(&self, cmd: &str) -> Vec<String> {
-        crate::game_api::console_exec(cmd)
+    fn console_lines(&self) -> Vec<String> {
+        crate::bridge::console_lines()
     }
 
     fn console_history(&self) -> Vec<String> {
@@ -405,93 +287,37 @@ impl Core for LinkedCore {
         crate::game_api::logs_clear();
     }
 
-    fn saves_snapshot(&self) -> Option<serde_json::Value> {
-        crate::saves::snapshot(self)
-    }
-
-    fn save_delete(&self, name: &str) -> Option<serde_json::Value> {
-        crate::saves::delete(self, name)
-    }
-
-    fn save_export(&self, name: &str, include_mods: bool, dest: &str) -> Option<serde_json::Value> {
-        crate::saves::export(self, name, include_mods, dest)
-    }
-
-    fn save_import(&self, name: &str, src: &str, mod_action: i32) -> Option<serde_json::Value> {
-        crate::saves::import(self, name, src, mod_action)
-    }
-
-    fn save_backup_create(&self, name: &str) -> Option<serde_json::Value> {
-        crate::saves::backup_create(self, name)
-    }
-
-    fn save_backups(&self, name: &str) -> Option<serde_json::Value> {
-        crate::saves::backups(self, name)
-    }
-
-    fn save_backup_restore(&self, name: &str, path: &str) -> Option<serde_json::Value> {
-        crate::saves::backup_restore(self, name, path)
-    }
-
-    fn save_backup_delete(&self, name: &str, path: &str) -> Option<serde_json::Value> {
-        crate::saves::backup_delete(self, name, path)
-    }
-
     fn warp_stages(&self) -> Option<serde_json::Value> {
         crate::game_api::warp_stages()
     }
 
-    fn warp_go(&self, file: &str, point: i32, room: i32, layer: i32) -> bool {
-        crate::game_api::warp_go(file, point, room, layer)
-    }
-
-    fn binds_snapshot(&self) -> Option<serde_json::Value> {
-        crate::game_api::binds_snapshot()
-    }
-
-    fn bind_set(&self, port: i32, action: i32, value: i32) -> bool {
-        crate::game_api::bind_set(port, action, value)
-    }
-
-    fn bind_clear_port(&self, port: i32) -> bool {
-        crate::game_api::bind_clear_port(port)
-    }
-
-    fn toasts_snapshot(&self) -> Option<serde_json::Value> {
-        crate::game_api::toasts_snapshot()
+    fn warp_go(&self, file: String, point: i32, room: i32, layer: i32) {
+        crate::bridge::defer(move || { crate::game_api::warp_go(&file, point, room, layer); });
     }
 
     fn achievements_snapshot(&self) -> Option<serde_json::Value> {
-        crate::game_api::achievements_snapshot()
+        crate::bridge::achievements_snapshot()
     }
 
     fn achievement_clear(&self, key: &str) {
-        crate::game_api::achievement_clear(key);
+        let key = key.to_owned();
+        crate::bridge::defer(move || crate::game_api::achievement_clear(&key));
     }
 
     fn achievements_clear(&self) {
-        crate::game_api::achievements_clear();
+        crate::bridge::defer(crate::game_api::achievements_clear);
     }
 
     fn speedrun_active(&self) -> bool {
         crate::game_api::speedrun_active()
     }
 
-    fn reset_game(&self) -> bool {
-        crate::game_api::reset_game()
-    }
-
-    fn reset_to_prelaunch(&self) {
-        crate::game_api::reset_to_prelaunch_flag();
-        crate::game_api::reset_switch_push();
+    fn reset_game(&self, prelaunch: bool) {
+        crate::bridge::request_reset(prelaunch);
     }
 
     fn reset_run(&self) {
-        let _ = crate::game_api::speedrun_reset_run();
-    }
-
-    fn quit_game(&self) {
-        crate::game_api::quit_game();
+        crate::bridge::defer(|| { crate::game_api::speedrun_reset_run(); });
     }
 
     fn sentry_available(&self) -> bool {
@@ -507,35 +333,35 @@ impl Core for LinkedCore {
     }
 
     fn editor_snapshot(&self) -> Option<serde_json::Value> {
-        crate::editor::snapshot()
+        crate::bridge::editor_snapshot()
     }
 
-    fn editor_set_string(&self, key: &str, value: &str) -> bool {
-        crate::editor::set_string(key, value)
+    fn editor_set_string(&self, key: String, value: String) {
+        crate::bridge::defer(move || { crate::editor::set_string(&key, &value); });
     }
 
-    fn editor_set_number(&self, key: &str, value: i64) -> bool {
-        crate::editor::set_number(key, value)
+    fn editor_set_number(&self, key: String, value: i64) {
+        crate::bridge::defer(move || { crate::editor::set_number(&key, value); });
     }
 
-    fn editor_set_bool(&self, key: &str, value: bool) -> bool {
-        crate::editor::set_bool(key, value)
+    fn editor_set_bool(&self, key: String, value: bool) {
+        crate::bridge::defer(move || { crate::editor::set_bool(&key, value); });
     }
 
-    fn editor_toggle_group(&self, group: &str, index: i32, on: bool) -> bool {
-        crate::editor::toggle_group(group, index, on)
+    fn editor_toggle_group(&self, group: String, index: i32, on: bool) {
+        crate::bridge::defer(move || { crate::editor::toggle_group(&group, index, on); });
     }
 
-    fn editor_item_bit(&self, item_id: i32, on: bool) -> bool {
-        crate::editor::item_bit(item_id, on)
+    fn editor_item_bit(&self, item_id: i32, on: bool) {
+        crate::bridge::defer(move || { crate::editor::item_bit(item_id, on); });
     }
 
     fn editor_items_all(&self, owned: bool) {
-        crate::editor::items_all(owned);
+        crate::bridge::defer(move || crate::editor::items_all(owned));
     }
 
-    fn editor_bug_toggle(&self, species: i32, field: i32, on: bool) -> bool {
-        crate::editor::bug_toggle(species, field, on)
+    fn editor_bug_toggle(&self, species: i32, field: i32, on: bool) {
+        crate::bridge::defer(move || { crate::editor::bug_toggle(species, field, on); });
     }
 }
 

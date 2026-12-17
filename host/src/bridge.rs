@@ -1,16 +1,10 @@
-//! Direct linkage to the game library (`libdusklight_game.so`).
-//!
-//! The game thread, frame pacing, touch queue, pad/key injection, sensors,
-//! rumble and frame readback that used to live in the C++ bridge now live
-//! here. The game side only exposes small `extern "C"` producers from the
-//! subsystems that own the data (settings, prelaunch, mods, editor labels,
-//! audio, presentation, save invalidation).
-
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::abi::HostInput;
+
+pub mod controls;
 
 pub mod ffi {
     use super::c_void;
@@ -29,9 +23,6 @@ pub mod ffi {
 
     unsafe extern "C" {
         pub fn aurora_set_frame_callback(callback: extern "C" fn());
-        pub fn SDL_PushEvent(event: *const u8) -> bool;
-        pub fn SDL_GetKeyFromScancode(scancode: i32, modstate: u16, key_event: bool) -> i32;
-        pub fn SDL_GetModState() -> u16;
         pub fn aurora_read_swapchain_rgba8(
             dst: *mut u8,
             capacity: u32,
@@ -40,7 +31,19 @@ pub mod ffi {
         ) -> bool;
 
         #[link_name = "_ZN6aurora6device12set_host_padEPK9PADStatus"]
-        pub fn aurora_set_host_pad(pad: *const u8);
+        pub fn aurora_set_host_pad(pad: *const console_input::PadStatus);
+        #[link_name = "_ZN4dusk12menu_pointer6activeEv"]
+        pub fn menu_active() -> bool;
+        #[link_name = "_ZN4dusk12menu_pointer26handle_fallthrough_pointerEffNS0_5PhaseEbi"]
+        pub fn menu_pointer(x: f32, y: f32, phase: i32, touch: bool, button: i32) -> bool;
+        #[link_name = "_ZN4dusk12touch_camera9add_deltaEff"]
+        pub fn camera_delta(x: f32, y: f32);
+        #[link_name = "_ZN4dusk12touch_camera5clearEv"]
+        pub fn clear_camera();
+        #[link_name = "_ZN9dCamera_c11isAimActiveEv"]
+        pub fn is_aiming() -> bool;
+        #[link_name = "_ZN4dusk20setVirtualActionBindENS_11ActionBindsEjbb"]
+        pub fn virtual_action(action: i32, port: u32, pressed: bool, available: bool);
         #[link_name = "_ZN6aurora6device15set_host_rumbleEPFvtttE"]
         pub fn aurora_set_host_rumble(callback: extern "C" fn(u16, u16, u16));
         #[link_name = "_ZN6aurora6device22set_host_sensor_sampleE14SDL_SensorTypePKf"]
@@ -55,16 +58,12 @@ pub mod ffi {
         pub fn aurora_set_safe_insets(left: i32, top: i32, right: i32, bottom: i32);
         #[link_name = "_ZN6aurora2vi18configured_fb_sizeEv"]
         pub fn aurora_configured_fb_size() -> PairU32;
-        #[link_name = "_ZN6aurora5rmlui11get_contextEv"]
-        pub fn rmlui_get_context() -> *mut c_void;
-        #[link_name = "_ZN3Rml7Context6UpdateEv"]
-        pub fn rml_context_update(this: *mut c_void);
-        #[link_name = "_ZN6aurora5rmlui12handle_eventER9SDL_Event"]
-        pub fn rmlui_handle_event(event: *mut u8);
-        #[link_name = "_ZN4dusk2ui12handle_eventERK9SDL_Event"]
-        pub fn ui_handle_event(event: *const u8);
         #[link_name = "_Z9game_mainiPPc"]
         pub fn game_main(argc: i32, argv: *const *mut std::ffi::c_char) -> i32;
+        #[link_name = "_ZN4dusk5mouse15set_host_motionEffb"]
+        pub fn mouse_motion(dx: f32, dy: f32, active: bool);
+        pub fn PADSetVirtualStatus(port: u32, status: *const console_input::PadStatus);
+        pub fn PADClearVirtualStatus(port: u32);
     }
 
     unsafe extern "C" {
@@ -73,12 +72,6 @@ pub mod ffi {
     }
 }
 
-const EVENT_KEY_DOWN: u32 = 0x300;
-const EVENT_KEY_UP: u32 = 0x301;
-const EVENT_FINGER_DOWN: u32 = 0x700;
-const EVENT_FINGER_UP: u32 = 0x701;
-const EVENT_FINGER_MOTION: u32 = 0x702;
-const EVENT_FINGER_CANCELED: u32 = 0x703;
 const SENSOR_ACCEL: i32 = 1;
 const SENSOR_GYRO: i32 = 2;
 
@@ -87,12 +80,128 @@ static FINISHED: AtomicBool = AtomicBool::new(false);
 static SIZE: Mutex<(u32, u32)> = Mutex::new((1, 1));
 static FRAME: Mutex<(Vec<u8>, u32, u32)> = Mutex::new((Vec::new(), 0, 0));
 static READBACK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-static TOUCH_QUEUE: Mutex<Vec<[u8; 128]>> = Mutex::new(Vec::new());
 static NEXT_FRAME_TICKS: AtomicI64 = AtomicI64::new(0);
 static SHOT_FRAMES: AtomicU32 = AtomicU32::new(0);
 static SHOT_CONFIG: OnceLock<(Option<String>, u32)> = OnceLock::new();
-static KEYS_HELD: Mutex<[bool; 9]> = Mutex::new([false; 9]);
 static PROCESS_START: OnceLock<std::time::Instant> = OnceLock::new();
+static TOUCH_CONTEXT: Mutex<crate::touch::Context> = Mutex::new(crate::touch::Context {
+    menu: false, aiming: false, top: 0.0, bottom: 0.0,
+});
+
+#[derive(Default)]
+struct Inputs {
+    pad: console_input::HostPadLatch,
+    gestures: crate::touch::Gestures,
+    cancel_pointer: bool,
+    last_buttons: u16,
+    action_pressed: [u16; 4],
+    action_available: [u16; 4],
+    mouse_dx: f32,
+    mouse_dy: f32,
+    mouse_active: bool,
+}
+
+static INPUTS: std::sync::LazyLock<Mutex<Inputs>> = std::sync::LazyLock::new(Default::default);
+static START_MODE: Mutex<Option<bool>> = Mutex::new(None);
+static VIRTUAL_PADS: Mutex<[Option<console_input::PadStatus>; 4]> = Mutex::new([None; 4]);
+static STOP: AtomicBool = AtomicBool::new(false);
+static RETURN_AFTER_RESET: AtomicBool = AtomicBool::new(false);
+static COMMANDS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+static CONSOLE_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn defer(command: impl FnOnce() + Send + 'static) {
+    COMMANDS.lock().unwrap().push(Box::new(command));
+}
+
+#[derive(Default)]
+struct Snapshot {
+    requested: AtomicBool,
+    latest: Mutex<Option<serde_json::Value>>,
+}
+
+impl Snapshot {
+    fn request(&self) -> Option<serde_json::Value> {
+        self.requested.store(true, Ordering::Release);
+        self.latest.lock().unwrap().take()
+    }
+
+    fn publish(&self, read: fn() -> Option<serde_json::Value>) {
+        if self.requested.swap(false, Ordering::AcqRel) {
+            let value = read();
+            *self.latest.lock().unwrap() = value;
+        }
+    }
+}
+
+static EDITOR: std::sync::LazyLock<Snapshot> = std::sync::LazyLock::new(Default::default);
+static ACHIEVEMENTS: std::sync::LazyLock<Snapshot> = std::sync::LazyLock::new(Default::default);
+
+pub fn editor_snapshot() -> Option<serde_json::Value> { EDITOR.request() }
+pub fn achievements_snapshot() -> Option<serde_json::Value> { ACHIEVEMENTS.request() }
+
+pub fn console_exec(command: String) {
+    defer(move || {
+        let lines = crate::game_api::console_exec(&command);
+        CONSOLE_LINES.lock().unwrap().extend(lines);
+    });
+}
+
+pub fn console_lines() -> Vec<String> {
+    std::mem::take(&mut *CONSOLE_LINES.lock().unwrap())
+}
+
+pub fn request_reset(prelaunch: bool) {
+    defer(move || {
+        if crate::game_api::reset_game() {
+            RETURN_AFTER_RESET.store(prelaunch, Ordering::Release);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dusk_host_reset_accepted() {
+    if RETURN_AFTER_RESET.swap(false, Ordering::AcqRel) {
+        crate::return_to_prelaunch();
+    }
+}
+
+pub fn touch_context() -> crate::touch::Context {
+    *TOUCH_CONTEXT.lock().unwrap()
+}
+
+pub fn gestures(events: crate::touch::Gestures) {
+    let mut state = INPUTS.lock().unwrap();
+    state.gestures.camera += events.camera;
+    state.gestures.actions |= events.actions;
+    state.gestures.pointer.extend(events.pointer);
+}
+
+pub fn action_bindings(pressed: &[u16; 4], available: &[u16; 4]) {
+    let mut state = INPUTS.lock().unwrap();
+    state.action_pressed = *pressed;
+    state.action_available = *available;
+}
+
+pub fn set_virtual_pads(pads: &[Option<console_input::PadStatus>; 4]) {
+    *VIRTUAL_PADS.lock().unwrap() = *pads;
+}
+
+pub fn tick(input: &HostInput) {
+    let mut state = INPUTS.lock().unwrap();
+    if input.focused == 0 {
+        state.pad.clear();
+        state.gestures = Default::default();
+        state.cancel_pointer = true;
+        state.mouse_dx = 0.;
+        state.mouse_dy = 0.;
+        state.mouse_active = false;
+    } else {
+        state.pad.set(Some(&crate::input::host_to_pad(input)));
+        state.mouse_dx += input.mouse_dx as f32;
+        state.mouse_dy += input.mouse_dy as f32;
+        state.mouse_active = true;
+    }
+}
 
 fn set_env(key: &str, value: &str) {
     unsafe { std::env::set_var(key, value) };
@@ -142,7 +251,13 @@ fn dump_shot_if_due(width: u32, height: u32, rgba: &[u8]) {
 }
 
 extern "C" fn frame_callback() {
-    crate::game_api::prelaunch_apply_disc_result();
+    crate::overlay::game_frame();
+    let mut context = TOUCH_CONTEXT.lock().unwrap();
+    context.menu = unsafe { ffi::menu_active() };
+    context.aiming = unsafe { ffi::is_aiming() };
+    let aiming = context.aiming;
+    drop(context);
+    controls::update(aiming);
     #[cfg(feature = "recko-shared")]
     {
         let size = unsafe { ffi::aurora_configured_fb_size() };
@@ -179,6 +294,8 @@ extern "C" fn frame_callback() {
 
 fn pace_frame() {
     let fps = crate::game_api::preferred_frame_rate() as f64;
+    #[cfg(target_os = "android")]
+    PREFERRED_FPS.store((fps as f32).to_bits(), Ordering::Relaxed);
     let interval_ns = if fps > 0.0 {
         (1.0 / fps * 1e9) as i64
     } else {
@@ -204,125 +321,84 @@ fn pace_frame() {
     NEXT_FRAME_TICKS.store(next, Ordering::Relaxed);
 }
 
-/// Called by the game loop once per frame (the Aurora window loop in the
-/// game library resolves this symbol). Owns frame pacing and touch draining.
 #[unsafe(no_mangle)]
-pub extern "C" fn dusk_drain_host_touches() {
+pub extern "C" fn dusk_host_frame() -> bool {
+    if STOP.load(Ordering::Acquire) { return false; }
     pace_frame();
-    let pending: Vec<[u8; 128]> = {
-        let mut queue = TOUCH_QUEUE.lock().unwrap();
-        std::mem::take(&mut *queue)
+    if let Some(speedrun) = START_MODE.lock().unwrap().take() {
+        crate::game_api::restore_mode(speedrun);
+    }
+    crate::game_api::sync_settings();
+    let commands = std::mem::take(&mut *COMMANDS.lock().unwrap());
+    for command in commands { command(); }
+    EDITOR.publish(crate::editor::snapshot);
+    ACHIEVEMENTS.publish(crate::game_api::achievements_snapshot);
+    crate::mods::sync_game();
+    let (pad, events, cancel, previous, action_pressed, action_available, mouse) = {
+        let mut state = INPUTS.lock().unwrap();
+        let pad = state.pad.sample();
+        let previous = std::mem::replace(&mut state.last_buttons, pad.map_or(0, |p| p.button));
+        (
+            pad,
+            std::mem::take(&mut state.gestures),
+            std::mem::take(&mut state.cancel_pointer),
+            previous,
+            state.action_pressed,
+            state.action_available,
+            (std::mem::take(&mut state.mouse_dx), std::mem::take(&mut state.mouse_dy), state.mouse_active),
+        )
     };
+    crate::game_api::update_timer(pad.map_or(0, |p| p.button), previous);
     unsafe {
-        let context = ffi::rmlui_get_context();
-        if !context.is_null() {
-            ffi::rml_context_update(context);
+        ffi::mouse_motion(mouse.0, mouse.1, mouse.2);
+        ffi::aurora_set_host_pad(pad.as_ref().map_or(std::ptr::null(), |pad| pad as *const _));
+        let virtual_pads = *VIRTUAL_PADS.lock().unwrap();
+        for port in 1..4 {
+            match virtual_pads[port].as_ref() {
+                Some(virtual_pad) => ffi::PADSetVirtualStatus(port as u32, virtual_pad as *const _),
+                None => ffi::PADClearVirtualStatus(port as u32),
+            }
         }
-        for mut event in pending {
-            ffi::rmlui_handle_event(event.as_mut_ptr());
-            ffi::ui_handle_event(event.as_ptr());
+        if cancel {
+            ffi::clear_camera();
+            if ffi::menu_active() {
+                ffi::menu_pointer(0., 0., 3, true, -1);
+            }
         }
-    }
-}
-
-fn inject_key(scancode: u32, down: bool) {
-    let mut event = [0u8; 128];
-    let event_type = if down { EVENT_KEY_DOWN } else { EVENT_KEY_UP };
-    event[0..4].copy_from_slice(&event_type.to_ne_bytes());
-    let key = unsafe {
-        ffi::SDL_GetKeyFromScancode(scancode as i32, ffi::SDL_GetModState(), true)
-    };
-    event[24..28].copy_from_slice(&(scancode as i32).to_ne_bytes());
-    event[28..32].copy_from_slice(&key.to_ne_bytes());
-    event[36] = down as u8;
-    unsafe { ffi::SDL_PushEvent(event.as_ptr()) };
-}
-
-fn inject_keys(input: &HostInput) {
-    const MAPPINGS: [(u32, u32); 9] = [
-        (crate::abi::BUTTON_A, 44),
-        (crate::abi::BUTTON_B, 5),
-        (crate::abi::BUTTON_X, 27),
-        (crate::abi::BUTTON_Y, 28),
-        (crate::abi::BUTTON_START, 40),
-        (crate::abi::BUTTON_DUP, 82),
-        (crate::abi::BUTTON_DDOWN, 81),
-        (crate::abi::BUTTON_DLEFT, 80),
-        (crate::abi::BUTTON_DRIGHT, 79),
-    ];
-    let mut held = KEYS_HELD.lock().unwrap();
-    for (index, (bit, scancode)) in MAPPINGS.iter().enumerate() {
-        let is_held = input.focused != 0 && (input.buttons & bit) != 0;
-        if held[index] != is_held {
-            held[index] = is_held;
-            inject_key(*scancode, is_held);
+        for (position, phase) in events.pointer {
+            ffi::menu_pointer(position.x, position.y, phase, true, -1);
+        }
+        if events.camera != glam::Vec2::ZERO {
+            ffi::camera_delta(events.camera.x, events.camera.y);
+        }
+        for port in 0..4 {
+            for action in 0..6 {
+                let touch = port == 0 && matches!(action, 0 | 2 | 3) && events.actions & (1 << action) != 0;
+                let pressed = action_pressed[port] & (1 << action) != 0 || touch;
+                let available = action_available[port] & (1 << action) != 0 || touch;
+                ffi::virtual_action(action, port as u32, pressed, available);
+            }
         }
     }
-}
-
-extern "C" fn rumble_callback(low_freq: u16, high_freq: u16, duration_ms: u16) {
-    #[cfg(target_os = "android")]
-    android_vibrate(low_freq, high_freq, duration_ms);
-    #[cfg(not(target_os = "android"))]
-    let _ = (low_freq, high_freq, duration_ms);
+    true
 }
 
 #[cfg(target_os = "android")]
-fn android_vibrate(low_freq: u16, high_freq: u16, duration_ms: u16) {
-    let strength = (low_freq as f32 * 0.6 + high_freq as f32 * 0.4) / 65535.0;
-    let amplitude = (strength * 255.0 + 0.5) as i32;
-    log::info!("DUSK_HAPTICS rumble {duration_ms} ms amp {amplitude}");
-    let Ok(context) = std::panic::catch_unwind(ndk_context::android_context) else {
-        return;
+pub static PREFERRED_FPS: AtomicU32 = AtomicU32::new(0);
+
+static RUMBLE: Mutex<Option<(u16, u16, u32)>> = Mutex::new(None);
+
+extern "C" fn rumble_callback(low: u16, high: u16, duration_ms: u16) {
+    let duration = if duration_ms == 0 && (low != 0 || high != 0) {
+        u16::MAX as u32
+    } else {
+        duration_ms as u32
     };
-    let vm = unsafe { jni::JavaVM::from_raw(context.vm() as *mut jni::sys::JavaVM) };
-    let _ = vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-        use jni::objects::{JObject, JValue};
-        use jni::sys::jobject;
-        let activity = unsafe { JObject::from_raw(env, context.context() as jobject) };
-        let service = env.new_string("vibrator")?;
-        let vibrator = env
-            .call_method(
-                &activity,
-                jni::jni_str!("getSystemService"),
-                jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                &[JValue::Object(&service)],
-            )?
-            .l()?;
-        if vibrator.as_raw().is_null() {
-            log::warn!("DUSK_HAPTICS no vibrator service");
-            return Ok(());
-        }
-        if duration_ms == 0 || amplitude < 1 {
-            env.call_method(&vibrator, jni::jni_str!("cancel"), jni::jni_sig!("()V"), &[])?;
-            return Ok(());
-        }
-        let effect_class = {
-            let env_ptr = env.get_raw();
-            let class_name = std::ffi::CString::new("android/os/VibrationEffect").unwrap();
-            let class_ptr = unsafe { ((**env_ptr).v1_1.FindClass)(env_ptr, class_name.as_ptr()) };
-            if class_ptr.is_null() {
-                unsafe { ((**env_ptr).v1_1.ExceptionClear)(env_ptr) };
-                return Ok(());
-            }
-            unsafe { jni::objects::JClass::from_raw(env, class_ptr) }
-        };
-        let effect = env
-            .call_static_method(
-                &effect_class,
-                jni::jni_str!("createOneShot"),
-                jni::jni_sig!("(JI)Landroid/os/VibrationEffect;"),
-                &[JValue::Long(duration_ms as i64), JValue::Int(amplitude)],
-            )?
-            .l()?;
-        env.call_method(
-            &vibrator,
-            jni::jni_str!("vibrate"),
-            jni::jni_sig!("(Landroid/os/VibrationEffect;)V"),
-            &[JValue::Object(&effect)],
-        )?;
-        Ok(())
-    });
+    *RUMBLE.lock().unwrap() = Some((low, high, duration));
+}
+
+pub fn take_rumble() -> Option<(u16, u16, u32)> {
+    RUMBLE.lock().unwrap().take()
 }
 
 #[cfg(target_os = "android")]
@@ -446,13 +522,23 @@ fn setup_sdl_jni() {
     });
 }
 
-pub fn init(width: u32, height: u32) {
+pub fn init(width: u32, height: u32, disc: &std::path::Path) {
     {
         let thread = GAME_THREAD.lock().unwrap();
         if thread.is_some() {
             return;
         }
     }
+    let config = crate::preferences::snapshot();
+    let disc = disc.to_string_lossy().into_owned();
+    FINISHED.store(false, Ordering::Release);
+    STOP.store(false, Ordering::Release);
+    RETURN_AFTER_RESET.store(false, Ordering::Release);
+    NEXT_FRAME_TICKS.store(0, Ordering::Relaxed);
+    *INPUTS.lock().unwrap() = Inputs::default();
+    *START_MODE.lock().unwrap() = Some(config["game.speedrunMode"] == true
+        && config["game.lastSelectedGameModeId"] == "vanilla_speedrun");
+    controls::reset();
     #[cfg(target_os = "android")]
     setup_sdl_jni();
     set_env("DUSK_CORE_HIDDEN", "1");
@@ -471,8 +557,8 @@ pub fn init(width: u32, height: u32) {
         let backend = std::env::var("DUSK_CORE_BACKEND")
             .ok()
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "auto".to_string());
-        let mut args: Vec<String> = vec![
+            .unwrap_or_else(|| config["backend.graphicsBackend"].as_str().unwrap_or("auto").into());
+        let args = [
             "dusklight".to_string(),
             "--backend".to_string(),
             backend,
@@ -482,114 +568,17 @@ pub fn init(width: u32, height: u32) {
             format!("video.lastWindowWidth={width}"),
             "--cvar".to_string(),
             format!("video.lastWindowHeight={height}"),
+            "--dvd".into(),
+            disc,
         ];
-        if let Ok(disc) = std::env::var("DUSK_DISC_PATH") {
-            if !disc.is_empty() {
-                args.push("--dvd".to_string());
-                args.push(disc);
-            }
-        }
-        #[allow(clippy::needless_range_loop)]
-        let mut argv: Vec<*mut c_char> = args
-            .iter_mut()
-            .map(|arg| arg.as_mut_ptr() as *mut c_char)
-            .collect();
-        unsafe { ffi::game_main(argv.len() as i32, argv.as_mut_ptr()) };
+        let mut strings = args.map(|arg| std::ffi::CString::new(arg).unwrap().into_bytes_with_nul());
+        let mut argv: Vec<*mut c_char> = strings.iter_mut().map(|arg| arg.as_mut_ptr().cast()).collect();
+        argv.push(std::ptr::null_mut());
+        unsafe { ffi::game_main(strings.len() as i32, argv.as_ptr()) };
+        crate::mods::shutdown_game();
         FINISHED.store(true, Ordering::Release);
     });
     *GAME_THREAD.lock().unwrap() = Some(handle);
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct PadStatusMirror {
-    button: u16,
-    stick_x: i8,
-    stick_y: i8,
-    substick_x: i8,
-    substick_y: i8,
-    trigger_left: u8,
-    trigger_right: u8,
-    analog_a: u8,
-    analog_b: u8,
-    err: i8,
-}
-
-pub fn tick(input: &HostInput) {
-    unsafe {
-        if input.focused == 0 {
-            ffi::aurora_set_host_pad(std::ptr::null());
-        } else {
-            let mut pad = PadStatusMirror {
-                stick_x: input.stick_x,
-                stick_y: input.stick_y,
-                substick_x: input.cstick_x,
-                substick_y: input.cstick_y,
-                trigger_left: input.trigger_l,
-                trigger_right: input.trigger_r,
-                ..PadStatusMirror::default()
-            };
-            if input.buttons & crate::abi::BUTTON_A != 0 {
-                pad.button |= 1 << 8;
-            }
-            if input.buttons & crate::abi::BUTTON_B != 0 {
-                pad.button |= 1 << 9;
-            }
-            if input.buttons & crate::abi::BUTTON_X != 0 {
-                pad.button |= 1 << 10;
-            }
-            if input.buttons & crate::abi::BUTTON_Y != 0 {
-                pad.button |= 1 << 11;
-            }
-            if input.buttons & crate::abi::BUTTON_START != 0 {
-                pad.button |= 1 << 12;
-            }
-            if input.buttons & crate::abi::BUTTON_Z != 0 {
-                pad.button |= 1 << 4;
-            }
-            if input.buttons & crate::abi::BUTTON_L != 0 {
-                pad.button |= 1 << 6;
-            }
-            if input.buttons & crate::abi::BUTTON_R != 0 {
-                pad.button |= 1 << 5;
-            }
-            if input.buttons & crate::abi::BUTTON_DUP != 0 {
-                pad.button |= 1 << 3;
-            }
-            if input.buttons & crate::abi::BUTTON_DDOWN != 0 {
-                pad.button |= 1 << 2;
-            }
-            if input.buttons & crate::abi::BUTTON_DLEFT != 0 {
-                pad.button |= 1 << 0;
-            }
-            if input.buttons & crate::abi::BUTTON_DRIGHT != 0 {
-                pad.button |= 1 << 1;
-            }
-            ffi::aurora_set_host_pad(&pad as *const PadStatusMirror as *const u8);
-        }
-    }
-    inject_keys(input);
-}
-
-pub fn touch(id: u64, phase: u32, x: f32, y: f32) {
-    let mut event = [0u8; 128];
-    let event_type = match phase {
-        0 => EVENT_FINGER_DOWN,
-        1 => EVENT_FINGER_MOTION,
-        2 => EVENT_FINGER_UP,
-        _ => EVENT_FINGER_CANCELED,
-    };
-    event[0..4].copy_from_slice(&event_type.to_ne_bytes());
-    event[16..24].copy_from_slice(&0u64.to_ne_bytes());
-    event[24..32].copy_from_slice(&id.to_ne_bytes());
-    event[32..36].copy_from_slice(&x.to_ne_bytes());
-    event[36..40].copy_from_slice(&y.to_ne_bytes());
-    event[48..52].copy_from_slice(&1.0f32.to_ne_bytes());
-    TOUCH_QUEUE.lock().unwrap().push(event);
-}
-
-pub fn push_key(scancode: u32, down: bool) {
-    inject_key(scancode, down);
 }
 
 pub fn pause(paused: bool) {
@@ -612,6 +601,14 @@ pub fn resize(width: u32, height: u32) {
     }
     *SIZE.lock().unwrap() = (width, height);
     unsafe { ffi::aurora_set_window_size(width, height) };
+}
+
+pub fn set_safe_insets(left: i32, top: i32, right: i32, bottom: i32) {
+    let mut context = TOUCH_CONTEXT.lock().unwrap();
+    context.top = top.max(0) as f32;
+    context.bottom = bottom.max(0) as f32;
+    drop(context);
+    unsafe { ffi::aurora_set_safe_insets(left, top, right, bottom) };
 }
 
 pub fn size() -> (u32, u32) {
@@ -659,9 +656,11 @@ pub fn shutdown() {
     let handle = GAME_THREAD.lock().unwrap().take();
     if let Some(handle) = handle {
         if !finished() {
-            crate::game_api::request_stop();
+            STOP.store(true, Ordering::Release);
+            pause(false);
         }
         let _ = handle.join();
+        COMMANDS.lock().unwrap().clear();
     }
 }
 
@@ -706,7 +705,7 @@ pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSe
     right: i32,
     bottom: i32,
 ) {
-    unsafe { ffi::aurora_set_safe_insets(left, top, right, bottom) };
+    set_safe_insets(left, top, right, bottom);
 }
 
 #[cfg(target_os = "android")]
@@ -716,6 +715,14 @@ pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_DuskCoreActivity_nativeSe
     class: jni::sys::jclass,
     paused: i32,
 ) {
+    console_host::audio::set_paused(paused != 0);
+    if paused != 0 {
+        console_host::android::clear();
+        rlobkit_app_events::vibrator::stop();
+        *RUMBLE.lock().unwrap() = None;
+        *INPUTS.lock().unwrap() = Inputs::default();
+        *VIRTUAL_PADS.lock().unwrap() = [None; 4];
+    }
     let symbol = if paused != 0 {
         "Java_org_libsdl_app_SDLActivity_nativePause"
     } else {
@@ -814,71 +821,4 @@ pub static mut GXNtsc480Int: GxRenderModeObjMirror = GxRenderModeObjMirror {
 #[unsafe(export_name = "_ZN6aurora2gx8copy_texEPKvb")]
 pub extern "C" fn aurora_gx_copy_tex_stub(_tex: *const c_void, _instant: bool) {}
 
-static TOUCH_SNAPSHOT_STATE: OnceLock<Mutex<(crate::touch::TouchSnapshot, bool)>> =
-    OnceLock::new();
 
-fn touch_snapshot_state() -> &'static Mutex<(crate::touch::TouchSnapshot, bool)> {
-    TOUCH_SNAPSHOT_STATE.get_or_init(|| {
-        Mutex::new((crate::touch::TouchSnapshot::default(), false))
-    })
-}
-
-#[unsafe(export_name = "_ZN4dusk2ui22publish_touch_snapshotERKNS0_13TouchSnapshotE")]
-pub extern "C" fn publish_touch_snapshot(snapshot: *const crate::touch::TouchSnapshot) {
-    if snapshot.is_null() {
-        return;
-    }
-    let value = unsafe { *snapshot };
-    *touch_snapshot_state().lock().unwrap() = (value, true);
-}
-
-#[unsafe(export_name = "_ZN4dusk2ui19copy_touch_snapshotERNS0_13TouchSnapshotE")]
-pub extern "C" fn copy_touch_snapshot(out: *mut crate::touch::TouchSnapshot) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    let (snapshot, valid) = *touch_snapshot_state().lock().unwrap();
-    if !valid {
-        return false;
-    }
-    unsafe { *out = snapshot };
-    true
-}
-
-pub fn touch_snapshot() -> Option<crate::touch::TouchSnapshot> {
-    let (snapshot, valid) = *touch_snapshot_state().lock().unwrap();
-    valid.then_some(snapshot)
-}
-
-pub fn touch_icon(which: u32) -> Option<(u64, u32, u32, Vec<u8>)> {
-    crate::game_api::touch_icon(which)
-}
-
-pub fn touch_layout_begin() {
-    crate::game_api::touch_layout_begin();
-}
-
-pub fn touch_layout_all() -> Vec<crate::touch::TouchLayoutEntry> {
-    crate::game_api::touch_layout_all()
-}
-
-pub fn touch_layout_set(index: u32, entry: &crate::touch::TouchLayoutEntry) -> bool {
-    crate::game_api::touch_layout_set(index, entry)
-}
-
-pub fn touch_layout_commit() {
-    crate::game_api::touch_layout_commit();
-}
-
-pub fn touch_layout_cancel() {
-    crate::game_api::touch_layout_cancel();
-}
-
-pub fn touch_layout_reset_working() {
-    let _ = crate::game_api::touch_layout_reset_working();
-}
-
-// Kept referenced so the C string / c_void imports stay used on non-Android
-// builds where the JNI exports above are compiled out.
-#[allow(dead_code)]
-fn _unused(_: *const c_char, _: *const c_void) {}

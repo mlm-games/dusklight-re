@@ -1,24 +1,31 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use repose_core::{
-    Alignment, Color, Modifier, UnitExt, View, scroll::ScrollState,
+    AlignItems, Alignment, Color, FontWeight, Modifier, PaddingValues, TextAlign, UnitExt, View,
 };
 use repose_ui::{
-    BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, TextStyle, ViewExt,
+    BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, ViewExt,
     ZStack,
 };
 use serde_json::{json, Value};
 
+mod widgets;
+mod options;
+use widgets::*;
+use options::{settings_view, tuner_view};
+pub use options::language;
+
 pub const TEXT: Color = Color(224, 219, 200, 255);
 pub const WHITE: Color = Color(255, 255, 255, 255);
 pub const BLACK: Color = Color(0, 0, 0, 255);
-pub const ACCENT: Color = Color(254, 230, 133, 255);
+pub const ACCENT: Color = Color(194, 164, 45, 255);
 pub const MUTED: Color = Color(166, 160, 155, 255);
-pub const POPUP_BG: Color = Color(20, 20, 20, 242);
-const ROW_BG: Color = Color(38, 38, 36, 255);
-const ROW_HOVER: Color = Color(71, 143, 255, 255);
-const DISABLED: Color = Color(120, 118, 112, 255);
+const BORDER: Color = Color(146, 135, 91, 255);
+const POPUP_BG: Color = Color(21, 22, 16, 230);
+const ROW_BG: Color = Color(17, 16, 10, 51);
+const ROW_HOVER: Color = Color(204, 184, 119, 51);
+const ROW_PRESSED: Color = Color(204, 184, 119, 102);
 
 #[derive(Clone, Debug)]
 pub enum Panel {
@@ -27,18 +34,33 @@ pub enum Panel {
     Saves { save_name: String, backups_open: bool },
     Logs { filter: String },
     Console,
-    Tuner,
+    Tuner(&'static str),
     Warp { region: usize, map: usize, room: usize, point: usize, layer: i32, internal: bool },
     Controller { port: usize, capturing: Option<usize> },
     Achievements,
     EditorDev { tab: usize, picking: Option<String> },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Confirmed {
+    ResetGame { prelaunch: bool },
+    Quit,
+    ResetRun,
+    Uninstall(String),
+    ClearAchievements,
+    ResetLayout,
+}
+
 #[derive(Clone, Debug)]
 pub enum PanelAction {
+    Confirmed(Confirmed),
     ClosePanel,
     OpenPanel(Panel),
     SetSetting(String, Value),
+    SetOptions(crate::preferences::Changes),
+    EditNumber(&'static str, i64, i64, i64, bool),
+    SaveNumber,
+    ChooseOption,
     DiscPick,
     EditTouchLayout,
     ToggleFullscreen,
@@ -51,21 +73,28 @@ pub enum PanelAction {
     ModUninstall(String),
     ModReload(String),
     ModInstallFile,
-    QueueAction(String, i32),
+    QueueAction(String, console_host::transfer::Action),
     CatalogFetch,
     CatalogDetail(String),
     CatalogInstall,
-    SaveDelete(String),
-    SaveExport(String),
-    SaveImport(String),
-    SaveBackupCreate(String),
-    SaveBackupRestore(String, String),
-    SaveBackupDelete(String),
+    Save(crate::saves::Action),
     LogsClear,
     ConsoleExec(String),
+    RunCommand,
+    SaveEditorText,
+    EndEditing,
     WarpGo,
     BindCaptureStart(usize),
     BindClearPort(usize),
+    ControllerAssign(usize, i64),
+    ControllerPage(usize),
+    ControllerCapture(CaptureTarget),
+    ControllerAdjust(usize, ControllerNumber, i32),
+    ControllerReset(usize),
+    ControllerRumble(usize, bool),
+    ControllerDeadzoneToggle(usize, bool),
+    ControllerForceRumble(usize, bool),
+    ControllerCancelCapture,
     AchievementClear(String),
     AchievementsClearAll,
     EditorSetNumber(String, i64),
@@ -75,10 +104,37 @@ pub enum PanelAction {
     EditorItemBit(i32, bool),
     EditorItemsAll(bool),
     EditorBugToggle(i32, i32, bool),
-    EditorPick(String, i64),
+    EditorPicker(String),
+    EditorGroup(String, bool),
+    CatalogSort(i32),
+    CatalogCategory(String),
+    CatalogPage(i32),
+    OpenDataFolder,
+    PickDataFolder,
+    ResetDataFolder,
+    ToggleSentry,
     MenuBarToggle,
+    Preset(bool),
     ConfirmMismatch,
     ModalClose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureTarget {
+    KeyButton(usize, u16),
+    KeyAxis(usize, u16),
+    PadButton(usize, u16),
+    PadAxis(usize, u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerNumber {
+    StickDeadzone,
+    SubstickDeadzone,
+    LeftTrigger,
+    RightTrigger,
+    RumbleLow,
+    RumbleHigh,
 }
 
 #[derive(Clone)]
@@ -88,11 +144,14 @@ pub struct Modal {
     pub actions: Vec<(String, PanelAction)>,
 }
 
-#[derive(Clone)]
-pub struct Toast {
-    pub kind: String,
-    pub title: String,
-    pub content: String,
+impl Modal {
+    fn vertical(&self, size: (f32, f32)) -> bool {
+        self.actions.len() > 2 || (size.0 <= 520. && size.1 > 400.)
+    }
+
+    pub fn is_preset(&self) -> bool {
+        matches!(self.actions.first(), Some((_, PanelAction::Preset(_))))
+    }
 }
 
 #[derive(Default)]
@@ -115,26 +174,43 @@ pub struct PanelData {
     pub modal: Option<Modal>,
     pub menu_open: bool,
     pub settings: Option<Value>,
+    pub initial: crate::preferences::Changes,
+    pub folder_path: String,
+    pub folder_name: String,
+    pub folder_pending: bool,
+    pub folder_default: bool,
+    pub render_size: (u32, u32),
     pub mods: Option<Value>,
-    pub saves: Option<Value>,
+    pub mod_queue: console_host::transfer::Queue,
+    pub saves: Option<crate::saves::Library>,
     pub logs: Vec<Value>,
     pub console_lines: Vec<String>,
     pub console_input: Rc<RefCell<TextFieldState>>,
     pub warp: Option<Value>,
     pub binds: Option<Value>,
+    pub controllers: crate::input_map::ControllerSnapshot,
+    pub controller_page: usize,
+    pub controller_capture: Option<CaptureTarget>,
+    pub controller_capture_armed: bool,
     pub achievements: Option<Value>,
     pub editor: Option<Value>,
     pub catalog: CatalogState,
-    pub toasts: Vec<Toast>,
     pub speedrun: bool,
+    pub prelaunch: bool,
+    pub languages: &'static [usize],
+    pub number: Option<(&'static str, i64, i64, bool)>,
+    pub number_text: Rc<RefCell<TextFieldState>>,
+    pub text_focused: Rc<Cell<bool>>,
+    pub sentry_available: bool,
     pub sentry_ok: bool,
-    pub save_backups: Option<Value>,
+    pub saves_error: Option<String>,
+    pub save_import: Option<crate::saves::Import>,
     pub dp_size: (f32, f32),
     pub search_input: Rc<RefCell<TextFieldState>>,
     pub log_filter: Rc<RefCell<TextFieldState>>,
     pub editor_text: Rc<RefCell<TextFieldState>>,
     pub editor_text_key: String,
-    pub scrolls: Rc<RefCell<std::collections::HashMap<String, Rc<ScrollState>>>>,
+    navigation: Navigation,
 }
 
 impl PanelData {
@@ -160,7 +236,6 @@ enum Disabled {
     InterpNotCapped,
     InputViewerOff,
     LiveSplit,
-    RtaTimer,
 }
 
 #[derive(Clone, Copy)]
@@ -207,12 +282,11 @@ const INTERP_LABELS: &[&str] = &["Off", "Capped", "Unlimited"];
 const LETTERBOX_LABELS: &[&str] = &["Off", "On", "Only During Gameplay", "Only During Cutscenes"];
 const AUDIO_OUT_LABELS: &[&str] = &["Stereo (Speakers)", "Stereo (Headphones)", "5.1 Surround", "7.1 Surround"];
 const CARD_LABELS: &[&str] = &["Card Image", "GCI Folder"];
-const LANG_LABELS: &[&str] = &["English", "German", "French", "Spanish", "Italian", "Japanese"];
+const LANG_LABELS: &[&str] = &["English", "German", "French", "Spanish", "Italian", "", "Japanese"];
 const TARGET_LABELS: &[&str] = &["Hybrid", "Hold", "Switch"];
 const MENU_SCALING_LABELS: &[&str] = &["GameCube", "Wii", "Dusklight"];
 const GREATSPIN_LABELS: &[&str] = &["Off", "After Learning Skill", "Always"];
 const ARMOR_LABELS: &[&str] = &["Normal", "On Damage", "Double Defense", "Invincible", "Cosmetic"];
-const BACKEND_LABELS: &[&str] = &["Auto", "Vulkan", "DX12", "Metal", "OpenGL"];
 
 struct Section {
     title: &'static str,
@@ -227,13 +301,11 @@ struct Tab {
 const PRELAUNCH_TAB: Tab = Tab {
     name: "Prelaunch",
     sections: &[
-        Section { title: "Disc", rows: &[
+        Section { title: "", rows: &[
             sp("backend.isoPath", "Disc Image", "disc"),
             sp("dataFolder", "Data Folder", "datafolder"),
-        ]},
-        Section { title: "General", rows: &[
             en("game.language", "Language", LANG_LABELS),
-            en("backend.graphicsBackend", "Graphics Backend", BACKEND_LABELS),
+            en("backend.graphicsBackend", "Graphics Backend", &[]),
             en("backend.cardFileType", "Save File Type", CARD_LABELS),
             sp("saveManager", "Open Save Manager", "savemanager"),
         ]},
@@ -265,7 +337,6 @@ const VIDEO_TAB: Tab = Tab {
         ]},
         Section { title: "Rendering", rows: &[
             b("game.enableTextureReplacements", "Enable Texture Replacements"),
-            sp("graphicsTuner", "Graphics Tuner", "tuner"),
             en("game.enableFrameInterpolation", "Unlock Framerate", INTERP_LABELS),
             Row { key: "video.maxFrameRate", label: "Framerate Cap", kind: Kind::Int { min: 30, max: 540, step: 1 }, disabled: Disabled::InterpNotCapped },
             b("game.enableMapBackground", "Enable Mini-Map Shadows"),
@@ -385,7 +456,7 @@ const GAMEPLAY_TAB: Tab = Tab {
             bs("game.sunsSong", "Sun's Song (R+X)", Disabled::Speedrun),
             b("game.enableQuickTransform", "Quick Transform (R+Y)"),
             b("game.aimingReticle", "Aiming Reticle"),
-            b("game.noHitStun", "No Hit Stun"),
+            bs("game.noHitStun", "No Hit Stun", Disabled::Speedrun),
         ]},
         Section { title: "Speedrunning", rows: &[
             b("game.speedrunMode", "Speedrun Mode"),
@@ -485,291 +556,17 @@ fn is_disabled(data: &PanelData, rule: Disabled) -> bool {
         Disabled::InterpNotCapped => setting_get(data, "game.enableFrameInterpolation").and_then(|v| v.as_i64()) != Some(1),
         Disabled::InputViewerOff => !truthy(data, "game.showInputViewer"),
         Disabled::LiveSplit => cfg!(target_os = "android") || !data.speedrun,
-        Disabled::RtaTimer => !data.speedrun,
     }
-}
-
-fn window_box(title: &str, data: &PanelData, content: View) -> View {
-    let close = data.pending.clone();
-    let width = (data.dp_size.0 - 24.0).min(920.0).max(280.0);
-    let height = (data.dp_size.1 - 24.0).min(620.0).max(240.0);
-    Box(Modifier::new()
-        .fill_max_size()
-        .background(Color(0, 0, 0, 120))
-        .content_alignment(Alignment::Center))
-    .child(
-        Box(Modifier::new()
-            .width(width.dp())
-            .height(height.dp())
-            .clip_rounded(14.dp())
-            .background(POPUP_BG)
-            .border(1.dp(), Color(255, 255, 255, 60), 14.dp()))
-        .child(
-            Column(Modifier::new().fill_max_size().padding(20.dp()).gap(12.dp())).child(vec![
-                Row(Modifier::new().fill_max_width()).child(vec![
-                    Text(title.to_string())
-                        .font_family("Fira Sans Condensed")
-                        .size(26.sp())
-                        .color(ACCENT)
-                        .single_line()
-                        .modifier(Modifier::new().weight(1.0)),
-                    Box(Modifier::new()
-                        .width(40.dp())
-                        .height(40.dp())
-                        .clip_rounded(8.dp())
-                        .background(ROW_BG)
-                        .content_alignment(Alignment::Center)
-                        .on_click(move || {
-                            *close.borrow_mut() = Some(PanelAction::ClosePanel);
-                            repose_core::request_frame();
-                        }))
-                    .child(Text("X".to_string()).font_family("Fira Sans Condensed").size(20.sp()).color(WHITE).single_line()),
-                ]),
-                content,
-            ]),
-        ),
-    )
-}
-
-fn scroll_state_for(data: &PanelData) -> Rc<ScrollState> {
-    let key = match &data.panel {
-        Some(Panel::Settings { tab }) => format!("settings{tab}"),
-        Some(Panel::Mods { online, .. }) => format!("mods{online}"),
-        Some(Panel::Saves { .. }) => "saves".to_string(),
-        Some(Panel::Logs { .. }) => "logs".to_string(),
-        Some(Panel::Console) => "console".to_string(),
-        Some(Panel::Tuner) => "tuner".to_string(),
-        Some(Panel::Warp { .. }) => "warp".to_string(),
-        Some(Panel::Controller { port, .. }) => format!("controller{port}"),
-        Some(Panel::Achievements) => "achievements".to_string(),
-        Some(Panel::EditorDev { tab, picking }) => {
-            format!("editor{tab}:{}", picking.as_deref().unwrap_or(""))
-        }
-        None => "none".to_string(),
-    };
-    data.scrolls
-        .borrow_mut()
-        .entry(key)
-        .or_insert_with(|| Rc::new(ScrollState::new()))
-        .clone()
-}
-
-fn tabbed_box(title: &str, data: &PanelData, tab_row: View, rows: Vec<View>) -> View {
-    window_box(
-        title,
-        data,
-        Column(Modifier::new().fill_max_size().gap(12.dp())).child(vec![
-            tab_row,
-            Box(Modifier::new().fill_max_width().weight(1.0))
-                .child(scroll_column(data, rows)),
-        ]),
-    )
-}
-
-fn scroll_column(data: &PanelData, children: Vec<View>) -> View {
-    repose_ui::scroll::ScrollArea(
-        Modifier::new().fill_max_size(),
-        scroll_state_for(data),
-        Column(Modifier::new().fill_max_width().gap(6.dp())).child(children),
-    )
-}
-
-fn row_button(label: String, value: String, disabled: bool, pending: &Rc<RefCell<Option<PanelAction>>>, action: PanelAction) -> View {
-    let pending = pending.clone();
-    Box(Modifier::new()
-        .fill_max_width()
-        .height(44.dp())
-        .clip_rounded(8.dp())
-        .background(if disabled { Color(30, 30, 28, 255) } else { ROW_BG })
-        .padding_values(repose_core::PaddingValues { left: 14.dp(), right: 14.dp(), top: 6.dp(), bottom: 6.dp() })
-        .on_click(move || {
-            if !disabled {
-                *pending.borrow_mut() = Some(action.clone());
-                repose_core::request_frame();
-            }
-        }))
-    .child(
-        Row(Modifier::new().fill_max_width()).child(vec![
-            Text(label)
-                .font_family("Fira Sans Condensed")
-                .size(19.sp())
-                .color(if disabled { DISABLED } else { TEXT })
-                .single_line()
-                .modifier(Modifier::new().weight(1.0)),
-            Text(value)
-                .font_family("Fira Sans Condensed")
-                .size(19.sp())
-                .color(if disabled { DISABLED } else { ACCENT })
-                .single_line(),
-        ]),
-    )
-}
-
-fn section_title(title: &str) -> View {
-    Text(title.to_string())
-        .font_family("Fira Sans Condensed")
-        .size(17.sp())
-        .color(ACCENT)
-        .single_line()
-        .modifier(Modifier::new().padding_values(repose_core::PaddingValues { top: 10.dp(), bottom: 2.dp(), left: 2.dp(), right: 0.dp() }))
-}
-
-fn setting_row_view(data: &PanelData, row: &Row) -> View {
-    let disabled = is_disabled(data, row.disabled);
-    let value = setting_get(data, row.key);
-    let pending = data.pending.clone();
-    match row.kind {
-        Kind::Bool => {
-            let on = value.and_then(|v| v.as_bool()).unwrap_or(false);
-            row_button(
-                row.label.to_string(),
-                if on { "On" } else { "Off" }.to_string(),
-                disabled,
-                &pending,
-                PanelAction::SetSetting(row.key.to_string(), json!(!on)),
-            )
-        }
-        Kind::Int { min, max, step } => {
-            let current = value.and_then(|v| v.as_i64()).unwrap_or(min);
-            let next = if current + step > max { min } else { current + step };
-            row_button(
-                row.label.to_string(),
-                format!("{current}"),
-                disabled,
-                &pending,
-                PanelAction::SetSetting(row.key.to_string(), json!(next)),
-            )
-        }
-        Kind::Percent { min, max, step } => {
-            let current_f = value.and_then(|v| v.as_f64()).unwrap_or(1.0);
-            let current = (current_f * 100.0 + 0.5) as i64;
-            let next = if current + step > max { min } else { current + step };
-            row_button(
-                row.label.to_string(),
-                format!("{current}%"),
-                disabled,
-                &pending,
-                PanelAction::SetSetting(row.key.to_string(), json!(next as f64 / 100.0)),
-            )
-        }
-        Kind::Enum(options) => {
-            let current = value.and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-            let label = options.get(current).copied().unwrap_or("?");
-            let next = ((current + 1) % options.len()) as i64;
-            row_button(
-                row.label.to_string(),
-                label.to_string(),
-                disabled,
-                &pending,
-                PanelAction::SetSetting(row.key.to_string(), json!(next)),
-            )
-        }
-        Kind::Special(id) => {
-            let (display, action) = special_row(data, row, id);
-            row_button(row.label.to_string(), display, disabled, &pending, action)
-        }
-    }
-}
-
-fn special_row(data: &PanelData, row: &Row, id: &str) -> (String, PanelAction) {
-    match id {
-        "savemanager" => (
-            "›".to_string(),
-            PanelAction::OpenPanel(Panel::Saves { save_name: String::new(), backups_open: false }),
-        ),
-        "tuner" => ("›".to_string(), PanelAction::OpenPanel(Panel::Tuner)),
-        "disc" => (
-            setting_get(data, "backend.isoPath")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.rsplit('/').next().unwrap_or(s).to_string())
-                .unwrap_or_else(|| "(none)".to_string()),
-            PanelAction::DiscPick,
-        ),
-        "datafolder" => ("›".to_string(), PanelAction::SetSetting("__openDataFolder".into(), json!(true))),
-        "fullscreen" => (
-            if truthy(data, "video.enableFullscreen") { "On" } else { "Off" }.to_string(),
-            PanelAction::ToggleFullscreen,
-        ),
-        "restorewin" => ("".to_string(), PanelAction::RestoreWindowSize),
-        "fpsoverlay" => {
-            let on = truthy(data, "game.enableFpsOverlay");
-            let corner = setting_get(data, "game.fpsOverlayCorner").and_then(|v| v.as_i64()).unwrap_or(0);
-            let names = ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
-            let label = if on {
-                names.get(corner as usize).copied().unwrap_or("Top Left").to_string()
-            } else {
-                "Off".to_string()
-            };
-            (label, PanelAction::SetSetting("__fpsCycle".into(), json!(true)))
-        }
-        "controller" => ("›".to_string(), PanelAction::OpenPanel(Panel::Controller { port: 0, capturing: None })),
-        "touchlayout" => ("›".to_string(), PanelAction::EditTouchLayout),
-        "opendata" => ("›".to_string(), PanelAction::SetSetting("__openDataFolder".into(), json!(true))),
-        "restarttomenu" => ("›".to_string(), PanelAction::SetSetting("__restartToMenu".into(), json!(true))),
-        "notifications" => {
-            let ach = truthy(data, "game.enableAchievementToasts");
-            let ctl = truthy(data, "game.enableControllerToasts");
-            let label = if ach && ctl { "All" } else if !ach && !ctl { "Off" } else { "Some" };
-            (label.to_string(), PanelAction::SetSetting("__notifCycle".into(), json!(true)))
-        }
-        "sentry" => (
-            if data.sentry_ok { "On" } else { "Off" }.to_string(),
-            PanelAction::SetSetting("__sentryToggle".into(), json!(true)),
-        ),
-        _ => (row.label.to_string(), PanelAction::ClosePanel),
-    }
-}
-
-fn settings_view(data: &PanelData, tab_index: usize) -> View {
-    let tab = &TABS[tab_index.min(TABS.len() - 1)];
-    let mut tab_row = vec![];
-    for (i, t) in TABS.iter().enumerate() {
-        let pending = data.pending.clone();
-        let active = i == tab_index;
-        tab_row.push(
-            Box(Modifier::new()
-                .clip_rounded(8.dp())
-                .background(if active { ACCENT } else { ROW_BG })
-                .padding_values(repose_core::PaddingValues { left: 12.dp(), right: 12.dp(), top: 4.dp(), bottom: 4.dp() })
-                .on_click(move || {
-                    *pending.borrow_mut() = Some(PanelAction::SetSetting(format!("__tab{i}"), json!(true)));
-                    repose_core::request_frame();
-                }))
-            .child(
-                Text(t.name.to_string())
-                    .font_family("Fira Sans Condensed")
-                    .size(17.sp())
-                    .color(if active { BLACK } else { TEXT })
-                    .single_line(),
-            ),
-        );
-    }
-    let tab_row_view = Row(Modifier::new().gap(8.dp())).child(tab_row);
-    let mut rows = vec![];
-    for section in tab.sections {
-        rows.push(section_title(section.title));
-        for row in section.rows {
-            rows.push(setting_row_view(data, row));
-        }
-    }
-    tabbed_box("Settings", data, tab_row_view, rows)
 }
 
 fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View {
-    let pending = data.pending.clone();
-    let selected = selected.clone();
-    let tab_row = Row(Modifier::new().gap(8.dp())).child(vec![
-        Box(Modifier::new().clip_rounded(8.dp()).background(if !online { ACCENT } else { ROW_BG }).padding_values(repose_core::PaddingValues { left: 12.dp(), right: 12.dp(), top: 4.dp(), bottom: 4.dp() })
-            .on_click({ let p = pending.clone(); let sel = selected.clone(); move || { *p.borrow_mut() = Some(PanelAction::OpenPanel(Panel::Mods { online: false, selected: sel.clone() })); repose_core::request_frame(); } }))
-        .child(Text("Installed".to_string()).font_family("Fira Sans Condensed").size(17.sp()).color(if !online { BLACK } else { TEXT }).single_line()),
-        Box(Modifier::new().clip_rounded(8.dp()).background(if online { ACCENT } else { ROW_BG }).padding_values(repose_core::PaddingValues { left: 12.dp(), right: 12.dp(), top: 4.dp(), bottom: 4.dp() })
-            .on_click({ let p = pending.clone(); let sel = selected.clone(); move || { *p.borrow_mut() = Some(PanelAction::OpenPanel(Panel::Mods { online: true, selected: sel.clone() })); repose_core::request_frame(); } }))
-        .child(Text("Online".to_string()).font_family("Fira Sans Condensed").size(17.sp()).color(if online { BLACK } else { TEXT }).single_line()),
+    let tab_row = tab_strip(data, usize::from(online), vec![
+        ("Installed", Panel::Mods { online: false, selected: None }.into()),
+        ("Online", Panel::Mods { online: true, selected: None }.into()),
     ]);
     let mut rows = vec![];
     if !online {
-        rows.push(row_button("Install from file".into(), "".into(), false, &data.pending, PanelAction::ModInstallFile));
+        rows.push(row_button("Install from file".into(), "".into(), false, data, PanelAction::ModInstallFile));
         if let Some(mods) = data.mods.as_ref().and_then(|m| m.get("mods")).and_then(|m| m.as_array()) {
             if mods.is_empty() {
                 rows.push(section_title("No mods installed."));
@@ -786,100 +583,65 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
                     format!("{name} v{version}{badge}"),
                     if enabled { "On" } else { "Off" }.into(),
                     false,
-                    &data.pending,
+                    data,
                     PanelAction::ModToggle(id.clone(), !enabled),
                 ));
                 if selected.as_deref() == Some(id.as_str()) {
+                    if let Some(reason) = entry["failureReason"].as_str().filter(|text| !text.is_empty()) {
+                        rows.push(section_title(reason));
+                    }
+                    if failed || suspended {
+                        rows.push(row_button("Reactivate".into(), String::new(), false, data, PanelAction::ModToggle(id.clone(), true)));
+                    }
                     let desc = entry.get("description").and_then(|v| v.as_str()).unwrap_or("");
                     if !desc.is_empty() {
                         rows.push(Text(desc.to_string()).font_family("Fira Sans").size(15.sp()).color(MUTED).modifier(Modifier::new().padding_values(repose_core::PaddingValues { left: 14.dp(), right: 14.dp(), top: 0.dp(), bottom: 4.dp() })));
                     }
-                    rows.push(row_button("Reload".into(), "".into(), false, &data.pending, PanelAction::ModReload(id.clone())));
-                    rows.push(row_button("Logs".into(), "".into(), false, &data.pending, PanelAction::OpenPanel(Panel::Logs { filter: id.clone() })));
+                    rows.push(row_button("Reload".into(), "".into(), false, data, PanelAction::ModReload(id.clone())));
+                    rows.push(row_button("Logs".into(), "".into(), false, data, PanelAction::OpenPanel(Panel::Logs { filter: id.clone() })));
                     let can_uninstall = entry.get("canUninstall").and_then(|v| v.as_bool()).unwrap_or(false);
-                    rows.push(row_button("Uninstall".into(), "".into(), !can_uninstall, &data.pending, PanelAction::ModUninstall(id.clone())));
+                    rows.push(row_button("Uninstall".into(), "".into(), !can_uninstall, data, PanelAction::ModUninstall(id.clone())));
                 } else {
-                    let p = data.pending.clone();
-                    let sid = id.clone();
-                    rows.push(
-                        Box(Modifier::new().fill_max_width().height(28.dp()).on_click(move || {
-                            *p.borrow_mut() = Some(PanelAction::OpenPanel(Panel::Mods { online: false, selected: Some(sid.clone()) }));
-                            repose_core::request_frame();
-                        }))
-                        .child(Text("Details".to_string()).font_family("Fira Sans").size(14.sp()).color(MUTED).single_line()),
-                    );
+                    rows.push(row_button("Details".into(), "›".into(), false, data,
+                        Panel::Mods { online: false, selected: Some(id) }.into()));
                 }
             }
         }
-        if let Some(queue) = data.mods.as_ref().and_then(|m| m.get("queue")).and_then(|q| q.as_array()) {
-            if !queue.is_empty() {
-                rows.push(section_title("Downloads"));
-                for item in queue {
-                    let key = item.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let state = item.get("state").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let completed = item.get("completed").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let total = item.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let state_label = match state {
-                        1 => format!("Downloading {} / {}", completed, total),
-                        2 => "Paused".to_string(),
-                        3 => "Retrying".to_string(),
-                        4 => "Verifying…".to_string(),
-                        5 => "Installing…".to_string(),
-                        6 => "Installed".to_string(),
-                        7 => "Install failed".to_string(),
-                        8 => "Failed".to_string(),
-                        0 => "Queued".to_string(),
-                        _ => "Canceled".to_string(),
-                    };
-                    let queue_action = match state {
-                        2 => 1,
-                        7 | 8 => 2,
-                        1 | 0 => 0,
-                        _ => 3,
-                    };
-                    rows.push(row_button(format!("{name}: {state_label}"), "".into(), false, &data.pending, PanelAction::QueueAction(key, queue_action)));
-                }
-            }
+        queue_rows(data, &mut rows);
+    } else if data.catalog.detail_loading {
+        rows.push(section_title("Loading mod details…"));
+    } else if let Some(detail) = &data.catalog.detail {
+        rows.push(section_title(detail["name"].as_str().unwrap_or_default()));
+        let reason = crate::mods::incompatible(detail);
+        rows.push(row_button("Install".into(), detail["version"].as_str().unwrap_or_default().into(), reason.is_some(), data, PanelAction::CatalogInstall));
+        if let Some(reason) = reason { rows.push(section_title(reason)); }
+        if let Some(desc) = detail["description"].as_str().filter(|text| !text.is_empty()) {
+            rows.push(Text(desc.to_string()).font_family("Fira Sans").size(15.sp()).color(TEXT).modifier(Modifier::new().padding(14.dp())));
         }
     } else {
-        rows.push(
-            Box(Modifier::new().fill_max_width().height(48.dp()).clip_rounded(8.dp()).background(ROW_BG).padding(8.dp()))
-            .child(BasicTextField(data.search_input.clone(), Modifier::new().fill_max_size(), "Search mods", TextFieldConfig::default())),
-        );
-        rows.push(row_button("Refresh catalog".into(), "".into(), false, &data.pending, PanelAction::CatalogFetch));
+        rows.push(field(data, data.search_input.clone(), "Search mods", |_| PanelAction::CatalogFetch));
+        rows.push(row_button("Refresh catalog".into(), "".into(), false, data, PanelAction::CatalogFetch));
         let sort_names = ["Featured", "Downloads", "Endorsements", "Updated", "Newest", "Name"];
         let sort_label = sort_names.get(data.catalog.sort.max(0) as usize).copied().unwrap_or("Featured");
-        rows.push(row_button("Sort by".into(), sort_label.into(), false, &data.pending, PanelAction::SetSetting("__catalogSortCycle".into(), json!(true))));
-        let category_label = if data.catalog.category.is_empty() {
-            "All".to_string()
-        } else {
-            data.catalog
-                .page
-                .as_ref()
-                .and_then(|page| page.get("categories"))
-                .and_then(|cats| cats.as_array())
-                .and_then(|cats| cats.iter().find(|cat| cat.get("slug").and_then(|v| v.as_str()) == Some(data.catalog.category.as_str())))
-                .and_then(|cat| cat.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or(&data.catalog.category)
-                .to_string()
+        let sort = |delta: i32| PanelAction::CatalogSort((data.catalog.sort + delta).rem_euclid(sort_names.len() as i32));
+        rows.push(stepper(data, "Sort by", sort_label.into(), sort(-1), sort(1)));
+        let mut categories = vec![("", "All")];
+        if let Some(page) = data.catalog.page.as_ref()
+            && let Some(items) = page["categories"].as_array() {
+            categories.extend(items.iter().filter_map(|entry| Some((entry["slug"].as_str()?, entry["name"].as_str()?))));
+        }
+        let current = categories.iter().position(|(slug, _)| *slug == data.catalog.category).unwrap_or(0);
+        let category = |delta: isize| {
+            let index = (current as isize + delta).rem_euclid(categories.len() as isize) as usize;
+            PanelAction::CatalogCategory(categories[index].0.into())
         };
-        rows.push(row_button("Category".into(), category_label, false, &data.pending, PanelAction::SetSetting("__catalogCategoryCycle".into(), json!(true))));
-        let page_count = data
-            .catalog
-            .page
-            .as_ref()
-            .and_then(|page| page.get("pageCount"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(1);
-        rows.push(row_button(
-            "Page".into(),
-            format!("{} / {}", data.catalog.page_num.max(1), page_count.max(1)),
-            false,
-            &data.pending,
-            PanelAction::SetSetting("__catalogPageNext".into(), json!(true)),
-        ));
+        rows.push(stepper(data, "Category", categories[current].1.into(), category(-1), category(1)));
+        let count = data.catalog.page.as_ref().and_then(|page| page["pageCount"].as_i64())
+            .unwrap_or(1).clamp(1, i32::MAX as i64) as i32;
+        let page = data.catalog.page_num.clamp(1, count);
+        rows.push(stepper(data, "Page", format!("{page} / {count}"),
+            PanelAction::CatalogPage(if page == 1 { count } else { page - 1 }),
+            PanelAction::CatalogPage(if page == count { 1 } else { page + 1 })));
         match data.catalog.state.as_str() {
             "loading" => rows.push(section_title("Loading catalog…")),
             "error" => rows.push(section_title(&format!("Catalog error: {}", data.catalog.error))),
@@ -895,7 +657,7 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
                                 format!("{name} v{version}"),
                                 format!("{downloads} downloads"),
                                 false,
-                                &data.pending,
+                                data,
                                 PanelAction::CatalogDetail(id),
                             ));
                         }
@@ -904,75 +666,103 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
             }
             _ => rows.push(section_title("Catalog not loaded yet.")),
         }
-        if let Some(detail) = &data.catalog.detail {
-            rows.push(section_title(detail.get("name").and_then(|v| v.as_str()).unwrap_or("")));
-            let desc = detail.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            if !desc.is_empty() {
-                rows.push(Text(desc.to_string()).font_family("Fira Sans").size(15.sp()).color(TEXT).modifier(Modifier::new().padding_values(repose_core::PaddingValues { left: 14.dp(), right: 14.dp(), top: 0.dp(), bottom: 4.dp() })));
-            }
-            rows.push(row_button("Install".into(), "".into(), false, &data.pending, PanelAction::CatalogInstall));
+    }
+    tabbed_box(data, tab_row, rows)
+}
+
+fn queue_rows(data: &PanelData, rows: &mut Vec<View>) {
+    use console_host::transfer::{Action, Status::*};
+    if data.mod_queue.jobs().is_empty() { return; }
+    rows.push(section_title("Downloads"));
+    for job in data.mod_queue.jobs() {
+        let (status, actions): (String, &[_]) = match &job.status {
+            Queued => ("Queued".into(), &[Action::Pause, Action::Cancel]),
+            Running => (format!("{} / {} KiB", job.completed().div_ceil(1024), job.total.div_ceil(1024)), &[Action::Pause, Action::Cancel]),
+            Paused => ("Paused".into(), &[Action::Resume, Action::Cancel]),
+            Installing => ("Installing…".into(), &[]),
+            Installed => ("Installed".into(), &[Action::Clear]),
+            Failed(message) => (message.clone(), &[Action::Retry, Action::Clear]),
+            Canceled => ("Canceled".into(), &[Action::Retry, Action::Clear]),
+        };
+        rows.push(Text(format!("{} · {status}", job.name)).font_family("Fira Sans").size(16.sp()).color(TEXT));
+        for &action in actions {
+            rows.push(row_button(format!("{action:?}"), String::new(), false, data, PanelAction::QueueAction(job.id.clone(), action)));
         }
     }
-    tabbed_box("Mods", data, tab_row, rows)
 }
 
 fn saves_view(data: &PanelData, save_name: &str, backups_open: bool) -> View {
-    let mut rows = vec![];
-    let snapshot = data.saves.as_ref();
-    let needs_disc = snapshot.and_then(|s| s.get("needsDisc")).and_then(|v| v.as_bool()).unwrap_or(false);
-    if needs_disc {
-        rows.push(section_title("A disc must be configured before managing saves."));
+    use crate::saves::{Action as A, Mutation as M, BACKUP_RETENTION};
+    let info = |s: &str| Text(s.to_owned()).font_family("Fira Sans").size(16.sp()).color(TEXT);
+    let button = |label: &str, action| option_button(data, label, false, PanelAction::Save(action));
+    let mut rows = Vec::new();
+    let mut details = Vec::new();
+    let Some(library) = &data.saves else {
+        if let Some(error) = &data.saves_error {
+            rows.push(info(error));
+            rows.push(row_button("Retry".into(), String::new(), false, data, PanelAction::Save(A::Refresh)));
+        } else {
+            rows.push(info("Reading memory card…"));
+        }
+        return window_box("Saves", data, scroll_column(data, rows));
+    };
+    if backups_open && let Some(entry) = library.entries.iter().find(|e| e.name == save_name) {
+        rows.push(section_title(&entry.label));
+        for backup in &entry.backups {
+            rows.push(row_button(backup.modified.format("%Y-%m-%d %H:%M:%S").to_string(), "›".into(), false,
+                data, PanelAction::ChooseOption));
+        }
+        if let Some(backup) = entry.backups.get(data.selection().min(entry.backups.len().saturating_sub(1))) {
+            details.push(info(&backup.path.file_name().unwrap_or_default().to_string_lossy()));
+            details.push(button("Restore This Backup…", A::Ask(M::Restore(entry.name.clone(), backup.path.clone()))));
+            details.push(button("Delete This Backup…", A::Ask(M::RemoveBackup(entry.name.clone(), backup.path.clone()))));
+        } else {
+            details.push(section_title("No backups yet"));
+        }
+        details.push(info(&format!("The {BACKUP_RETENTION} most recent backups are preserved.")));
+        return window_box("Backups", data, panes(data, rows, details));
     }
-    if let Some(saves) = snapshot.and_then(|s| s.get("saves")).and_then(|v| v.as_array()) {
-        for entry in saves {
-            let name = entry.get("saveName").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let label = entry.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let present = entry.get("present").and_then(|v| v.as_bool()).unwrap_or(false);
-            let active = name == save_name;
-            rows.push(row_button(
-                format!("{label}{}", if active { "  ●" } else { "" }),
-                if present { "Save present".into() } else { "No save file".into() },
-                false,
-                &data.pending,
-                PanelAction::OpenPanel(Panel::Saves { save_name: name.clone(), backups_open: false }),
-            ));
-            if active {
-                rows.push(row_button("Export…".into(), "".into(), !present, &data.pending, PanelAction::SaveExport(name.clone())));
-                rows.push(row_button("Import…".into(), "".into(), false, &data.pending, PanelAction::SaveImport(name.clone())));
-                rows.push(row_button("Create Backup".into(), "".into(), !present, &data.pending, PanelAction::SaveBackupCreate(name.clone())));
-                rows.push(row_button(if backups_open { "Hide Backups" } else { "View Backups" }.into(), "".into(), false, &data.pending, PanelAction::OpenPanel(Panel::Saves { save_name: name.clone(), backups_open: !backups_open })));
-                rows.push(row_button("Delete Save".into(), "".into(), !present, &data.pending, PanelAction::SaveDelete(name.clone())));
-                if let Some(mods) = entry.get("mods").and_then(|m| m.as_array()) {
-                    for m in mods {
-                        let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        rows.push(Text(format!("Mod data: {mid}").to_string()).font_family("Fira Sans").size(14.sp()).color(MUTED).single_line());
-                    }
-                }
+    for entry in &library.entries {
+        rows.push(row_button(entry.label.clone(), "›".into(), false, data, PanelAction::ChooseOption));
+    }
+    if let Some(entry) = library.entries.get(data.selection().min(library.entries.len().saturating_sub(1))) {
+        details.push(section_title(&entry.label));
+        details.push(info(entry.summary.as_deref().unwrap_or("No save file.")));
+        if !entry.registered {
+            details.push(info("No registered game mode uses this save."));
+        }
+        details.push(button("Import Save…", A::Pick));
+        if entry.summary.is_some() {
+            details.push(button("Export Save…", A::Export(entry.name.clone())));
+            details.push(button("Create Backup", A::Backup(entry.name.clone())));
+        }
+        details.push(option_button(data, &format!("Backups ({})", entry.backups.len()), false,
+            PanelAction::OpenPanel(Panel::Saves { save_name: entry.name.clone(), backups_open: true })));
+        if entry.summary.is_some() {
+            details.push(button("Delete Save…", A::Ask(M::Delete(entry.name.clone()))));
+        }
+        if !entry.mods.is_empty() {
+            details.push(section_title("Mod Data"));
+            for (id, version, size) in &entry.mods {
+                details.push(info(&format!("{id} {version} · {} KiB", size.div_ceil(1024))));
+                details.push(button("Delete Mod Data…", A::Ask(M::DeleteMod(entry.name.clone(), id.clone()))));
             }
         }
     }
-    if backups_open {
-        rows.push(section_title("Backups"));
-        if let Some(backups) = data.save_backups.as_ref().and_then(|b| b.get("backups")).and_then(|b| b.as_array()) {
-            for backup in backups {
-                let path = backup.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let bname = backup.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                rows.push(row_button(format!("Restore {bname}"), "".into(), false, &data.pending, PanelAction::SaveBackupRestore(save_name.to_string(), path.clone())));
-                rows.push(row_button(format!("Delete {bname}"), "".into(), false, &data.pending, PanelAction::SaveBackupDelete(path.clone())));
-            }
-        }
+    if library.has_image {
+        details.push(section_title("Memory Card"));
+        details.push(button("Export Full Card Image…", A::ExportCard));
     }
-    window_box("Saves", data, scroll_column(data, rows))
+    window_box("Saves", data, panes(data, rows, details))
 }
 
 fn logs_view(data: &PanelData) -> View {
     let filter = data.log_filter.borrow().text.clone();
     let mut rows = vec![
-        row_button("Clear Log".into(), "".into(), false, &data.pending, PanelAction::LogsClear),
-        Box(Modifier::new().fill_max_width().height(44.dp()).clip_rounded(8.dp()).background(ROW_BG).padding(8.dp()))
-        .child(BasicTextField(data.log_filter.clone(), Modifier::new().fill_max_size(), "Filter by mod or text", TextFieldConfig::default())),
+        row_button("Clear Log".into(), "".into(), false, data, PanelAction::LogsClear),
+        field(data, data.log_filter.clone(), "Filter by mod or text", |_| PanelAction::EndEditing),
     ];
-    let level_names = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
+    let level_names = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
     for line in &data.logs {
         let msg = line.get("message").and_then(|v| v.as_str()).unwrap_or("");
         let module = line.get("mod").and_then(|v| v.as_str()).unwrap_or("");
@@ -993,174 +783,341 @@ fn logs_view(data: &PanelData) -> View {
 }
 
 fn console_view(data: &PanelData) -> View {
-    let mut rows = vec![];
-    for line in &data.console_lines {
-        rows.push(
-            Text(line.clone())
-                .font_family("Fira Sans")
-                .size(15.sp())
-                .color(TEXT)
-                .modifier(Modifier::new().padding_values(repose_core::PaddingValues { left: 10.dp(), top: 1.dp(), bottom: 1.dp(), right: 10.dp() })),
-        );
-    }
-    rows.push(
-        Row(Modifier::new().fill_max_width().gap(8.dp())).child(vec![
-            Box(Modifier::new().weight(1.0).height(44.dp()).clip_rounded(8.dp()).background(ROW_BG).padding(8.dp()))
-            .child(BasicTextField(data.console_input.clone(), Modifier::new().fill_max_size(), "Command", TextFieldConfig::default())),
-            Box(Modifier::new().width(90.dp()).height(44.dp()).clip_rounded(8.dp()).background(ACCENT).content_alignment(Alignment::Center)
-                .on_click({
-                    let pending = data.pending.clone();
-                    let input = data.console_input.clone();
-                    move || {
-                        let text = input.borrow().text.clone();
-                        *pending.borrow_mut() = Some(PanelAction::ConsoleExec(text));
-                        repose_core::request_frame();
-                    }
-                }))
-            .child(Text("Run".to_string()).font_family("Fira Sans Condensed").size(18.sp()).color(BLACK).single_line()),
-        ]),
-    );
-    window_box("Command Console", data, scroll_column(data, rows))
-}
-
-fn tuner_view(data: &PanelData) -> View {
-    let mut rows = vec![];
-    let defs: [(&str, &str, Kind); 7] = [
-        ("game.internalResolutionScale", "Internal Resolution", Kind::Int { min: 0, max: 12, step: 1 }),
-        ("game.shadowResolutionMultiplier", "Shadow Resolution", Kind::Int { min: 1, max: 8, step: 1 }),
-        ("game.resampler", "Output Resampling", Kind::Enum(RESAMPLER_LABELS)),
-        ("game.bloomMode", "Bloom", Kind::Enum(BLOOM_LABELS)),
-        ("game.bloomMultiplier", "Bloom Brightness", Kind::Percent { min: 0, max: 100, step: 10 }),
-        ("game.depthOfFieldMode", "Depth of Field", Kind::Enum(BLOOM_LABELS)),
-        ("game.enableTextureReplacements", "Enable Texture Replacements", Kind::Bool),
-    ];
-    for (key, label, kind) in defs {
-        let row = Row { key, label, kind, disabled: Disabled::None };
-        rows.push(setting_row_view(data, &row));
-    }
-    window_box("Graphics Tuner", data, scroll_column(data, rows))
+    let lines = data.console_lines.iter().map(|line| {
+        Text(line.clone()).font_family("Noto Mono").size(15.sp()).color(TEXT)
+    }).collect();
+    let command = field(data, data.console_input.clone(), "Command", PanelAction::ConsoleExec);
+    let run = row_button("Run".into(), String::new(), false, data, PanelAction::RunCommand);
+    let input = Row(Modifier::new().fill_max_width().gap(8.dp()).padding(16.dp())).child(vec![
+        Box(Modifier::new().weight(1.)).child(command),
+        Box(Modifier::new().width(92.dp())).child(run),
+    ]);
+    window_box("Command Console", data, Column(Modifier::new().fill_max_size()).child(vec![
+        Box(Modifier::new().fill_max_width().weight(1.)).child(scroll_column(data, lines)), input,
+    ]))
 }
 
 fn warp_view(data: &PanelData, region_idx: usize, map_idx: usize, room_idx: usize, point_idx: usize, layer: i32, internal: bool) -> View {
-    let mut rows = vec![];
-    let stages = data.warp.as_ref();
-    let regions = stages.and_then(|s| s.as_array());
-    rows.push(row_button("Show internal names".into(), if internal { "On" } else { "Off" }.into(), false, &data.pending, PanelAction::SetSetting("__warpInternal".into(), json!(true))));
-    if let Some(regions) = regions {
-        for (ri, region) in regions.iter().enumerate() {
-            let rname = region.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            rows.push(section_title(rname));
-            if let Some(maps) = region.get("maps").and_then(|m| m.as_array()) {
-                for (mi, map) in maps.iter().enumerate() {
-                    let label_key = if internal { "labelInternal" } else { "label" };
-                    let label = map.get(label_key).and_then(|v| v.as_str()).unwrap_or("");
-                    let selected = ri == region_idx && mi == map_idx;
-                    rows.push(row_button(
-                        format!("{}{}", label, if selected { "  ●" } else { "" }),
-                        "".into(),
-                        false,
-                        &data.pending,
-                        PanelAction::OpenPanel(Panel::Warp { region: ri, map: mi, room: 0, point: 0, layer, internal }),
-                    ));
-                    if selected {
-                        if let Some(rooms) = map.get("rooms").and_then(|r| r.as_array()) {
-                            for (room_i, room) in rooms.iter().enumerate() {
-                                let room_no = room.get("roomNo").and_then(|v| v.as_i64()).unwrap_or(0);
-                                let points = room.get("points").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                                let room_selected = room_i == room_idx;
-                                rows.push(row_button(
-                                    format!("Room {room_no}"),
-                                    format!("{} points", points.len()),
-                                    false,
-                                    &data.pending,
-                                    PanelAction::OpenPanel(Panel::Warp { region: ri, map: mi, room: room_i, point: point_idx, layer, internal }),
-                                ));
-                                if room_selected {
-                                    for (pi, point) in points.iter().enumerate() {
-                                        let pv = point.as_i64().unwrap_or(0);
-                                        rows.push(row_button(
-                                            format!("Point {pv}"),
-                                            if pi == point_idx { "●".into() } else { "".into() },
-                                            false,
-                                            &data.pending,
-                                            PanelAction::OpenPanel(Panel::Warp { region: ri, map: mi, room: room_i, point: pi, layer, internal }),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    let regions = data.warp.as_ref().and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+        value[key].as_array().map(Vec::as_slice).unwrap_or_default()
     }
-    rows.push(Text(format!("Layer: {layer}")).font_family("Fira Sans Condensed").size(17.sp()).color(TEXT).single_line());
-    rows.push(
-        Row(Modifier::new().gap(8.dp())).child(vec![
-            Box(Modifier::new().width(70.dp()).height(44.dp()).clip_rounded(8.dp()).background(ROW_BG).content_alignment(Alignment::Center)
-                .on_click({ let p = data.pending.clone(); move || { *p.borrow_mut() = Some(PanelAction::SetSetting("__warpLayerDown".into(), json!(true))); repose_core::request_frame(); } }))
-            .child(Text("−".to_string()).font_family("Fira Sans").size(22.sp()).color(WHITE).single_line()),
-            Box(Modifier::new().width(70.dp()).height(44.dp()).clip_rounded(8.dp()).background(ROW_BG).content_alignment(Alignment::Center)
-                .on_click({ let p = data.pending.clone(); move || { *p.borrow_mut() = Some(PanelAction::SetSetting("__warpLayerUp".into(), json!(true))); repose_core::request_frame(); } }))
-            .child(Text("+".to_string()).font_family("Fira Sans").size(22.sp()).color(WHITE).single_line()),
-        ]),
-    );
-    rows.push(row_button("Warp".into(), "".into(), false, &data.pending, PanelAction::WarpGo));
+    let maps = regions.get(region_idx).map(|region| list(region, "maps")).unwrap_or_default();
+    let rooms = maps.get(map_idx).map(|map| list(map, "rooms")).unwrap_or_default();
+    let points = rooms.get(room_idx).map(|room| list(room, "points")).unwrap_or_default();
+    let open = |region, map, room, point, layer, internal| PanelAction::OpenPanel(Panel::Warp { region, map, room, point, layer, internal });
+    let toggle = open(region_idx, map_idx, room_idx, point_idx, layer, !internal);
+    let mut rows = vec![control(data, "Show internal names".into(), if internal { "On" } else { "Off" }.into(),
+        false, false, toggle.clone(), Some([toggle.clone(), toggle]))];
+    let label = |value: &Value, key: &str| value[key].as_str().unwrap_or("–").to_owned();
+    let region = |index| open(index, 0, 0, 0, layer, internal);
+    let map = |index| open(region_idx, index, 0, 0, layer, internal);
+    let room = |index| open(region_idx, map_idx, index, 0, layer, internal);
+    let point = |index| open(region_idx, map_idx, room_idx, index, layer, internal);
+    let layer_at = |value| open(region_idx, map_idx, room_idx, point_idx, value, internal);
+    for (title, index, values, select) in [
+        ("Region", region_idx, regions.iter().map(|v| label(v, "name")).collect::<Vec<_>>(), &region as &dyn Fn(usize) -> PanelAction),
+        ("Map", map_idx, maps.iter().map(|v| label(v, if internal { "labelInternal" } else { "label" })).collect(), &map),
+        ("Room", room_idx, rooms.iter().map(|v| v["roomNo"].to_string()).collect(), &room),
+        ("Point", point_idx, points.iter().map(Value::to_string).collect(), &point),
+    ] {
+        let count = values.len();
+        if count == 0 { continue; }
+        let index = index.min(count - 1);
+        rows.push(stepper(data, title, values[index].clone(), select((index + count - 1) % count), select((index + 1) % count)));
+    }
+    rows.push(stepper(data, "Layer", layer.to_string(), layer_at((layer - 1).max(-1)), layer_at((layer + 1).min(15))));
+    rows.push(row_button("Warp".into(), String::new(), maps.is_empty(), data, PanelAction::WarpGo));
     window_box("Warp", data, scroll_column(data, rows))
 }
 
 fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> View {
+    use crate::input_map::{AxisSnapshot, DeviceInfo};
+    let port = port.min(3);
+    let tabs = ["Port 1", "Port 2", "Port 3", "Port 4"].into_iter().enumerate()
+        .map(|(port, title)| (title, Panel::Controller { port, capturing: None }.into())).collect();
+    let strip = tab_strip(data, port, tabs);
+    let snapshot = &data.controllers.ports[port];
+    let device: Option<DeviceInfo> = snapshot.device.clone();
+    let keyboard = snapshot.keyboard_active;
     let mut rows = vec![];
-    for p in 0..4 {
-        let pending = data.pending.clone();
-        rows.push(
-            Box(Modifier::new().clip_rounded(8.dp()).background(if p == port { ACCENT } else { ROW_BG }).padding_values(repose_core::PaddingValues { left: 12.dp(), right: 12.dp(), top: 4.dp(), bottom: 4.dp() })
-                .on_click(move || { *pending.borrow_mut() = Some(PanelAction::OpenPanel(Panel::Controller { port: p, capturing: None })); repose_core::request_frame(); }))
-            .child(Text(format!("Port {}", p + 1)).font_family("Fira Sans Condensed").size(17.sp()).color(if p == port { BLACK } else { TEXT }).single_line()),
-        );
+    if data.controller_capture.is_some() {
+        rows.push(row_button("Cancel Binding".into(), "".into(), false, data, PanelAction::ControllerCancelCapture));
     }
-    let port_row = Row(Modifier::new().gap(8.dp())).child(rows.clone());
-    rows.clear();
-    rows.push(port_row);
-    if let Some(binds) = data.binds.as_ref().and_then(|b| b.as_array()) {
-        for (action_idx, action) in binds.iter().enumerate() {
-            let name = action.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let value = action
-                .get("ports")
-                .and_then(|p| p.as_array())
-                .and_then(|ports| ports.get(port))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(-1);
-            let is_capturing = capturing == Some(action_idx);
-            let button_names = [
-                "A (South)", "B (East)", "X (West)", "Y (North)", "Select", "Guide",
-                "Start", "Left Stick", "Right Stick", "L", "R", "D-Pad Up",
-                "D-Pad Down", "D-Pad Left", "D-Pad Right",
-            ];
-            rows.push(row_button(
-                name.to_string(),
-                if is_capturing {
-                    "Press a button…".to_string()
-                } else if value < 0 {
-                    "Unbound".to_string()
+    rows.push(section_title("Device"));
+    let selected_device = device.as_ref().map(|device| device.id as i64);
+    rows.push(row_button(
+        "None".into(),
+        if selected_device.is_none() && !keyboard { "Selected" } else { "" }.into(),
+        false,
+        data,
+        PanelAction::ControllerAssign(port, -2),
+    ));
+    rows.push(row_button(
+        "Keyboard".into(),
+        if keyboard { "Selected" } else { "" }.into(),
+        false,
+        data,
+        PanelAction::ControllerAssign(port, -1),
+    ));
+    for entry in &data.controllers.devices {
+        rows.push(row_button(
+            entry.name.clone(),
+            if selected_device == Some(entry.id as i64) { "Selected" } else { "" }.into(),
+            false,
+            data,
+            PanelAction::ControllerAssign(port, entry.id as i64),
+        ));
+    }
+    rows.push(section_title("Options"));
+    let led_key = format!("game.enableLED_port{port}");
+    let led = setting_get(data, &led_key).and_then(Value::as_bool).unwrap_or(true);
+    rows.push(row_button(
+        "Enable LED Status".into(),
+        if led { "On" } else { "Off" }.into(),
+        false,
+        data,
+        PanelAction::SetSetting(led_key, json!(!led)),
+    ));
+    let deadzones = snapshot.mapping.dead_zones.use_deadzones;
+    rows.push(row_button(
+        "Enable Dead Zones".into(),
+        if deadzones { "On" } else { "Off" }.into(),
+        device.is_none(),
+        data,
+        PanelAction::ControllerDeadzoneToggle(port, !deadzones),
+    ));
+    rows.push(row_button(
+        "Restore Controller Defaults".into(),
+        "".into(),
+        device.is_none(),
+        data,
+        PanelAction::ControllerReset(port),
+    ));
+
+    let page = data.controller_page.min(4);
+    rows.push(section_title("Pages"));
+    for (index, label) in ["Buttons", "Triggers", "Sticks", "Rumble", "Custom Action Bindings"].into_iter().enumerate() {
+        rows.push(row_button(
+            label.into(),
+            if page == index { "Selected" } else { "" }.into(),
+            false,
+            data,
+            PanelAction::ControllerPage(index),
+        ));
+    }
+
+    let capturing_target = data.controller_capture;
+    let axis_label = |axis: &AxisSnapshot| -> String {
+        if axis.native_axis >= 0 {
+            let base = console_input::bindings::SDL_AXIS_NAMES
+                .get(axis.native_axis as usize)
+                .copied()
+                .unwrap_or("Unknown");
+            format!("{base}{}", if axis.sign < 0 { "-" } else { "+" })
+        } else if axis.native_button >= 0 {
+            console_input::bindings::sdl_button_name(axis.native_button as u32).to_string()
+        } else {
+            "Not Bound".to_string()
+        }
+    };
+    let keyboard_or_pad_rows = |rows: &mut Vec<View>,
+                                buttons: &[usize],
+                                axes: &[usize]| {
+        if keyboard {
+            for &index in buttons {
+                let pad_button = console_input::bindings::BUTTON_ORDER[index];
+                let name = console_input::bindings::button_name(pad_button);
+                let capture = CaptureTarget::KeyButton(port, pad_button);
+                let value = if capturing_target == Some(capture) {
+                    "Press a key…".to_string()
                 } else {
-                    button_names
-                        .get(value as usize)
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|| format!("Button {value}"))
-                },
-                false,
-                &data.pending,
-                PanelAction::BindCaptureStart(action_idx),
-            ));
+                    console_input::bindings::key_name(snapshot.keyboard_buttons[index]).to_string()
+                };
+                rows.push(row_button(name.into(), value, false, data, PanelAction::ControllerCapture(capture)));
+            }
+            for &index in axes {
+                let pad_axis = console_input::bindings::AXIS_ORDER[index];
+                let name = console_input::bindings::axis_name(pad_axis);
+                let capture = CaptureTarget::KeyAxis(port, pad_axis);
+                let value = if capturing_target == Some(capture) {
+                    "Press a key…".to_string()
+                } else {
+                    console_input::bindings::key_name(snapshot.keyboard_axes[index]).to_string()
+                };
+                rows.push(row_button(name.into(), value, false, data, PanelAction::ControllerCapture(capture)));
+            }
+        } else if device.is_some() {
+            for &index in buttons {
+                let pad_button = console_input::bindings::BUTTON_ORDER[index];
+                let name = console_input::bindings::button_name(pad_button);
+                let capture = CaptureTarget::PadButton(port, pad_button);
+                let value = if capturing_target == Some(capture) {
+                    "Press a button…".to_string()
+                } else {
+                    console_input::bindings::sdl_button_name(snapshot.pad_buttons[index]).to_string()
+                };
+                rows.push(row_button(name.into(), value, false, data, PanelAction::ControllerCapture(capture)));
+            }
+            for &index in axes {
+                let pad_axis = console_input::bindings::AXIS_ORDER[index];
+                let name = console_input::bindings::axis_name(pad_axis);
+                let capture = CaptureTarget::PadAxis(port, pad_axis);
+                let value = if capturing_target == Some(capture) {
+                    "Move an axis…".to_string()
+                } else {
+                    axis_label(&snapshot.pad_axes[index])
+                };
+                rows.push(row_button(name.into(), value, false, data, PanelAction::ControllerCapture(capture)));
+            }
+        }
+    };
+
+    match page {
+        0 => {
+            rows.push(section_title("Buttons"));
+            if keyboard || device.is_some() {
+                keyboard_or_pad_rows(&mut rows, &[0, 1, 2, 3, 4, 5], &[]);
+                rows.push(section_title("D-Pad"));
+                keyboard_or_pad_rows(&mut rows, &[8, 9, 10, 11], &[]);
+            } else {
+                rows.push(section_title("No Device Selected"));
+            }
+        }
+        1 => {
+            rows.push(section_title("Triggers"));
+            if keyboard || device.is_some() {
+                keyboard_or_pad_rows(&mut rows, &[6, 7], &[8, 9]);
+                if device.is_some() {
+                    rows.push(section_title("Emulated Trigger Thresholds"));
+                    for (value, label, key) in [
+                        (
+                            snapshot.mapping.dead_zones.left_trigger_activation_zone,
+                            "L Threshold",
+                            ControllerNumber::LeftTrigger,
+                        ),
+                        (
+                            snapshot.mapping.dead_zones.right_trigger_activation_zone,
+                            "R Threshold",
+                            ControllerNumber::RightTrigger,
+                        ),
+                    ] {
+                        let percent = ((value as f32 * 100.0 / 32767.0) + 0.5) as i32;
+                        rows.push(stepper(
+                            data,
+                            label,
+                            format!("{percent}%"),
+                            PanelAction::ControllerAdjust(port, key, -5),
+                            PanelAction::ControllerAdjust(port, key, 5),
+                        ));
+                    }
+                }
+            } else {
+                rows.push(section_title("No Device Selected"));
+            }
+        }
+        2 => {
+            rows.push(section_title("Control Stick"));
+            if keyboard || device.is_some() {
+                keyboard_or_pad_rows(&mut rows, &[], &[2, 3, 1, 0]);
+                if device.is_some() {
+                    let percent = ((snapshot.mapping.dead_zones.stick_dead_zone as f32 * 100.0 / 32767.0) + 0.5) as i32;
+                    rows.push(stepper(
+                        data,
+                        "Deadzone",
+                        format!("{percent}%"),
+                        PanelAction::ControllerAdjust(port, ControllerNumber::StickDeadzone, -5),
+                        PanelAction::ControllerAdjust(port, ControllerNumber::StickDeadzone, 5),
+                    ));
+                }
+                rows.push(section_title("C Stick"));
+                keyboard_or_pad_rows(&mut rows, &[], &[6, 7, 5, 4]);
+                if device.is_some() {
+                    let percent = ((snapshot.mapping.dead_zones.substick_dead_zone as f32 * 100.0 / 32767.0) + 0.5) as i32;
+                    rows.push(stepper(
+                        data,
+                        "Deadzone",
+                        format!("{percent}%"),
+                        PanelAction::ControllerAdjust(port, ControllerNumber::SubstickDeadzone, -5),
+                        PanelAction::ControllerAdjust(port, ControllerNumber::SubstickDeadzone, 5),
+                    ));
+                }
+            } else {
+                rows.push(section_title("No Device Selected"));
+            }
+        }
+        3 => {
+            if device.is_some() {
+                rows.push(section_title("Rumble"));
+                let testing = crate::input_map::Mapper::rumble_testing() == Some(port);
+                rows.push(row_button(
+                    "Test Rumble".into(),
+                    if testing { "Stop" } else { "Start" }.into(),
+                    false,
+                    data,
+                    PanelAction::ControllerRumble(port, !testing),
+                ));
+                rows.push(row_button(
+                    "Use Device Haptics".into(),
+                    if snapshot.force_device_rumble { "On" } else { "Off" }.into(),
+                    false,
+                    data,
+                    PanelAction::ControllerForceRumble(port, !snapshot.force_device_rumble),
+                ));
+                for (value, label, key) in [
+                    (snapshot.rumble_low, "Low Rumble Frequency", ControllerNumber::RumbleLow),
+                    (snapshot.rumble_high, "High Rumble Frequency", ControllerNumber::RumbleHigh),
+                ] {
+                    let percent = ((value as f32 / 32767.0 * 100.0) + 0.5) as i32;
+                    rows.push(stepper(
+                        data,
+                        label,
+                        format!("{percent}%"),
+                        PanelAction::ControllerAdjust(port, key, -5),
+                        PanelAction::ControllerAdjust(port, key, 5),
+                    ));
+                }
+            } else {
+                rows.push(section_title("No Device Selected"));
+            }
+        }
+        _ => {
+            rows.push(section_title("Custom Action Bindings"));
+            if let Some(binds) = data.binds.as_ref().and_then(|b| b.as_array()) {
+                for (action_idx, action) in binds.iter().enumerate() {
+                    let name = action.get("name").and_then(Value::as_str).unwrap_or("");
+                    let value = action
+                        .get("ports")
+                        .and_then(|p| p.as_array())
+                        .and_then(|ports| ports.get(port))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(-1);
+                    let is_capturing = capturing == Some(action_idx);
+                    let label = if is_capturing {
+                        if keyboard { "Press a key…".to_string() } else { "Press a button…".to_string() }
+                    } else if value == -1 {
+                        "Unbound".to_string()
+                    } else if keyboard {
+                        console_input::bindings::key_name(value as i32).to_string()
+                    } else {
+                        console_input::bindings::sdl_button_name(value as u32).to_string()
+                    };
+                    rows.push(row_button(
+                        name.to_string(),
+                        label,
+                        false,
+                        data,
+                        PanelAction::BindCaptureStart(action_idx),
+                    ));
+                }
+            }
+            rows.push(row_button("Clear Port".into(), "".into(), false, data, PanelAction::BindClearPort(port)));
         }
     }
-    rows.push(row_button("Clear Port".into(), "".into(), false, &data.pending, PanelAction::BindClearPort(port)));
-    window_box("Controller Config", data, scroll_column(data, rows))
+    tabbed_box(data, strip, rows)
 }
-
 fn achievements_view(data: &PanelData) -> View {
-    let mut rows = vec![row_button("Clear All".into(), "".into(), false, &data.pending, PanelAction::AchievementsClearAll)];
+    let mut rows = vec![row_button("Clear All".into(), "".into(), false, data, PanelAction::AchievementsClearAll)];
     let cats = ["Challenge", "Collection", "Minigame", "Misc", "Glitched"];
     if let Some(items) = data.achievements.as_ref().and_then(|a| a.as_array()) {
         for item in items {
@@ -1182,7 +1139,7 @@ fn achievements_view(data: &PanelData) -> View {
                 format!("{name} ({})", cats.get(category).copied().unwrap_or("Misc")),
                 value,
                 false,
-                &data.pending,
+                data,
                 PanelAction::AchievementClear(item.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string()),
             ));
             if !desc.is_empty() {
@@ -1196,33 +1153,25 @@ fn achievements_view(data: &PanelData) -> View {
 fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> View {
     let snap = data.editor.as_ref();
     let tabs = ["Player Status", "Location", "Inventory", "Collection", "Minigame", "Config"];
-    let mut tab_row = vec![];
-    for (i, name) in tabs.iter().enumerate() {
-        let pending = data.pending.clone();
-        tab_row.push(
-            Box(Modifier::new().clip_rounded(8.dp()).background(if i == tab { ACCENT } else { ROW_BG }).padding_values(repose_core::PaddingValues { left: 12.dp(), right: 12.dp(), top: 4.dp(), bottom: 4.dp() })
-                .on_click(move || { *pending.borrow_mut() = Some(PanelAction::SetSetting(format!("__editorTab{i}"), json!(true))); repose_core::request_frame(); }))
-            .child(Text(name.to_string()).font_family("Fira Sans Condensed").size(17.sp()).color(if i == tab { BLACK } else { TEXT }).single_line()),
-        );
-    }
-    let tab_row_view = Row(Modifier::new().gap(8.dp())).child(tab_row);
+    let tab_row_view = tab_strip(data, tab, tabs.into_iter().enumerate()
+        .map(|(tab, name)| (name, Panel::EditorDev { tab, picking: None }.into())).collect());
     let mut rows = vec![];
     if snap.is_none() || snap.and_then(|s| s.get("available")).and_then(|v| v.as_bool()) != Some(true) {
         rows.push(section_title("No save data loaded."));
-        return tabbed_box("Editor", data, tab_row_view.clone(), rows);
+        return tabbed_box(data, tab_row_view, rows);
     }
     let snap = snap.unwrap();
     if let Some(pick_key) = picking {
-        rows.push(row_button("‹ Back".into(), "".into(), false, &data.pending, PanelAction::SetSetting("__editorPickBack".into(), json!(true))));
+        rows.push(row_button("‹ Back".into(), "".into(), false, data, PanelAction::ClosePanel));
         if pick_key == "obtained" {
-            rows.push(row_button("Select All".into(), "".into(), false, &data.pending, PanelAction::EditorItemsAll(true)));
-            rows.push(row_button("Clear None".into(), "".into(), false, &data.pending, PanelAction::EditorItemsAll(false)));
+            rows.push(row_button("Select All".into(), "".into(), false, data, PanelAction::EditorItemsAll(true)));
+            rows.push(row_button("Select None".into(), "".into(), false, data, PanelAction::EditorItemsAll(false)));
             if let Some(items) = snap.get("allItems").and_then(|v| v.as_array()) {
                 for item in items {
                     let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let owned = item.get("owned").and_then(|v| v.as_bool()).unwrap_or(false);
-                    rows.push(row_button(name, if owned { "Owned" } else { "" }.into(), false, &data.pending, PanelAction::EditorItemBit(id as i32, !owned)));
+                    rows.push(row_button(name, if owned { "Owned" } else { "" }.into(), false, data, PanelAction::EditorItemBit(id as i32, !owned)));
                 }
             }
         } else if ["equipX", "equipY", "comboX", "comboY", "clothes", "sword", "shield", "scent"].contains(&pick_key.as_str()) {
@@ -1230,51 +1179,36 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
                 for item in items {
                     let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    rows.push(row_button(name, "".into(), false, &data.pending, PanelAction::EditorSetNumber(pick_key.clone(), id)));
+                    rows.push(row_button(name, "".into(), false, data, PanelAction::EditorSetNumber(pick_key.clone(), id)));
                 }
             }
         } else if pick_key.starts_with("slot") {
             let slot: usize = pick_key[4..].parse().unwrap_or(0);
-            rows.push(row_button("Default".into(), "".into(), false, &data.pending, PanelAction::EditorSetNumber(format!("slotDefault{slot}"), 0)));
+            rows.push(row_button("Default".into(), "".into(), false, data, PanelAction::EditorSetNumber(format!("slotDefault{slot}"), 0)));
             if let Some(items) = snap.get("equipItems").and_then(|v| v.as_array()) {
                 for item in items {
                     let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    rows.push(row_button(name, "".into(), false, &data.pending, PanelAction::EditorSetNumber(pick_key.clone(), id)));
+                    rows.push(row_button(name, "".into(), false, data, PanelAction::EditorSetNumber(pick_key.clone(), id)));
                 }
             }
         } else if pick_key.starts_with("text:") {
             let key = pick_key[5..].to_string();
-            let state_field = data.editor_text.clone();
-            rows.push(
-                Row(Modifier::new().fill_max_width().gap(8.dp())).child(vec![
-                    Box(Modifier::new().weight(1.0).height(44.dp()).clip_rounded(8.dp()).background(ROW_BG).padding(8.dp()))
-                    .child(BasicTextField(state_field.clone(), Modifier::new().fill_max_size(), "Text", TextFieldConfig::default())),
-                    Box(Modifier::new().width(80.dp()).height(44.dp()).clip_rounded(8.dp()).background(ACCENT).content_alignment(Alignment::Center)
-                        .on_click({
-                            let pending = data.pending.clone();
-                            let key = key.clone();
-                            move || {
-                                let text = state_field.borrow().text.clone();
-                                *pending.borrow_mut() = Some(PanelAction::EditorSetString(key.clone(), text));
-                                repose_core::request_frame();
-                            }
-                        }))
-                    .child(Text("Set".to_string()).font_family("Fira Sans Condensed").size(18.sp()).color(BLACK).single_line()),
-                ]),
-            );
+            rows.push(field(data, data.editor_text.clone(), "Text",
+                move |text| PanelAction::EditorSetString(key.clone(), text)));
+            rows.push(row_button("Set".into(), String::new(), false, data, PanelAction::SaveEditorText));
         } else if pick_key == "group:poe" {
-            rows.push(row_button("All 60".into(), "".into(), false, &data.pending, PanelAction::EditorSetNumber("poeSouls".into(), 60)));
-            rows.push(row_button("Clear".into(), "".into(), false, &data.pending, PanelAction::EditorSetNumber("poeSouls".into(), 0)));
+            rows.push(row_button("All 60".into(), "".into(), false, data, PanelAction::EditorSetNumber("poeSouls".into(), 60)));
+            rows.push(row_button("Clear".into(), "".into(), false, data, PanelAction::EditorSetNumber("poeSouls".into(), 0)));
             let current = snap.get("poeSouls").and_then(|v| v.as_i64()).unwrap_or(0);
-            rows.push(row_button("Collected".into(), format!("{current}"), false, &data.pending, PanelAction::EditorSetNumber("poeSouls".into(), (current + 1).min(60))));
+            rows.push(row_button("Collected".into(), format!("{current}"), false, data, PanelAction::EditorSetNumber("poeSouls".into(), (current + 1).min(60))));
         } else if pick_key == "group:maxlife" {
-            rows.push(row_button("3 Hearts".into(), "".into(), false, &data.pending, PanelAction::EditorSetNumber("maxLifePreset3".into(), 0)));
-            rows.push(row_button("20 Hearts".into(), "".into(), false, &data.pending, PanelAction::EditorSetNumber("maxLifePreset20".into(), 0)));
+            rows.push(row_button("3 Hearts".into(), "".into(), false, data, PanelAction::EditorSetNumber("maxLifePreset3".into(), 0)));
+            rows.push(row_button("20 Hearts".into(), "".into(), false, data, PanelAction::EditorSetNumber("maxLifePreset20".into(), 0)));
             let current = snap.get("maxLife").and_then(|v| v.as_i64()).unwrap_or(15);
             for delta in [-5i64, -1, 1, 5] {
                 let label = format!("Max Life {current} ({:+})", delta);
-                rows.push(row_button(label, "".into(), false, &data.pending, PanelAction::EditorSetNumber("maxLifeHearts".into(), (current + delta).clamp(15, 100))));
+                rows.push(row_button(label, "".into(), false, data, PanelAction::EditorSetNumber("maxLifeHearts".into(), (current + delta).clamp(15, 100))));
             }
         } else if pick_key.starts_with("bug") {
             let species: i32 = pick_key[3..].parse().unwrap_or(0);
@@ -1286,11 +1220,11 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
                 let female_owned = bug.get("femaleOwned").and_then(|v| v.as_bool()).unwrap_or(false);
                 let male_given = bug.get("maleGiven").and_then(|v| v.as_bool()).unwrap_or(false);
                 let female_given = bug.get("femaleGiven").and_then(|v| v.as_bool()).unwrap_or(false);
-                rows.push(row_button(format!("Male {name}"), if male_owned { "Owned" } else { "" }.into(), false, &data.pending, PanelAction::EditorBugToggle(species, 0, !male_owned)));
-                rows.push(row_button(format!("Female {name}"), if female_owned { "Owned" } else { "" }.into(), false, &data.pending, PanelAction::EditorBugToggle(species, 1, !female_owned)));
+                rows.push(row_button(format!("Male {name}"), if male_owned { "Owned" } else { "" }.into(), false, data, PanelAction::EditorBugToggle(species, 0, !male_owned)));
+                rows.push(row_button(format!("Female {name}"), if female_owned { "Owned" } else { "" }.into(), false, data, PanelAction::EditorBugToggle(species, 1, !female_owned)));
                 rows.push(section_title("Given to Agitha"));
-                rows.push(row_button(format!("Male {name}"), if male_given { "Given" } else { "" }.into(), false, &data.pending, PanelAction::EditorBugToggle(species, 2, !male_given)));
-                rows.push(row_button(format!("Female {name}"), if female_given { "Given" } else { "" }.into(), false, &data.pending, PanelAction::EditorBugToggle(species, 3, !female_given)));
+                rows.push(row_button(format!("Male {name}"), if male_given { "Given" } else { "" }.into(), false, data, PanelAction::EditorBugToggle(species, 2, !male_given)));
+                rows.push(row_button(format!("Female {name}"), if female_given { "Given" } else { "" }.into(), false, data, PanelAction::EditorBugToggle(species, 3, !female_given)));
             }
         } else if pick_key.starts_with("fish") {
             let species: usize = pick_key[4..].parse().unwrap_or(0);
@@ -1299,13 +1233,13 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
                 rows.push(section_title(&name));
                 let caught = fish.get("caught").and_then(|v| v.as_i64()).unwrap_or(0);
                 let biggest = fish.get("biggest").and_then(|v| v.as_i64()).unwrap_or(0);
-                rows.push(row_button("Caught".into(), format!("{caught}"), false, &data.pending, PanelAction::EditorSetNumber(format!("fishCaught{species}"), (caught + 1).min(999))));
-                rows.push(row_button("Biggest (cm)".into(), format!("{biggest}"), false, &data.pending, PanelAction::EditorSetNumber(format!("fishBiggest{species}"), (biggest + 1).min(255))));
+                rows.push(row_button("Caught".into(), format!("{caught}"), false, data, PanelAction::EditorSetNumber(format!("fishCaught{species}"), (caught + 1).min(999))));
+                rows.push(row_button("Biggest (cm)".into(), format!("{biggest}"), false, data, PanelAction::EditorSetNumber(format!("fishBiggest{species}"), (biggest + 1).min(255))));
             }
         } else if pick_key.starts_with("group:") {
             let group = &pick_key[6..];
-            rows.push(row_button("Select All".into(), "".into(), false, &data.pending, PanelAction::SetSetting(format!("__editorGroupAll:{group}"), json!(true))));
-            rows.push(row_button("Select None".into(), "".into(), false, &data.pending, PanelAction::SetSetting(format!("__editorGroupNone:{group}"), json!(true))));
+            rows.push(row_button("Select All".into(), "".into(), false, data, PanelAction::EditorGroup(group.to_string(), true)));
+            rows.push(row_button("Select None".into(), "".into(), false, data, PanelAction::EditorGroup(group.to_string(), false)));
             let entries: Vec<(String, bool)> = match group {
                 "swords" => snap.get("swords").and_then(|v| v.as_array()).map(|a| a.iter().map(|e| (e.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(), e.get("owned").and_then(|x| x.as_bool()).unwrap_or(false))).collect()).unwrap_or_default(),
                 "shields" => snap.get("shields").and_then(|v| v.as_array()).map(|a| a.iter().map(|e| (e.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(), e.get("owned").and_then(|x| x.as_bool()).unwrap_or(false))).collect()).unwrap_or_default(),
@@ -1318,31 +1252,22 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
             };
             for (i, (name, owned)) in entries.iter().enumerate() {
                 let bridge_index = if group == "mirrors" { i as i32 + 1 } else { i as i32 };
-                rows.push(row_button(name.clone(), if *owned { "Owned" } else { "" }.into(), false, &data.pending, PanelAction::EditorToggleGroup(group.to_string(), bridge_index, !owned)));
+                rows.push(row_button(name.clone(), if *owned { "Owned" } else { "" }.into(), false, data, PanelAction::EditorToggleGroup(group.to_string(), bridge_index, !owned)));
             }
         }
-        return tabbed_box("Editor", data, tab_row_view.clone(), rows);
+        return tabbed_box(data, tab_row_view, rows);
     }
     let num_row = |rows: &mut Vec<View>, data: &PanelData, label: &str, key: &str, value: i64, min: i64, max: i64| {
-        rows.push(
-            Row(Modifier::new().fill_max_width().gap(8.dp())).child(vec![
-                Text(label.to_string()).font_family("Fira Sans Condensed").size(18.sp()).color(TEXT).single_line().modifier(Modifier::new().weight(1.0)),
-                Box(Modifier::new().width(44.dp()).height(40.dp()).clip_rounded(8.dp()).background(ROW_BG).content_alignment(Alignment::Center)
-                    .on_click({ let p = data.pending.clone(); let k = key.to_string(); move || { *p.borrow_mut() = Some(PanelAction::EditorSetNumber(k.clone(), (value - 1).max(min))); repose_core::request_frame(); } }))
-                .child(Text("−".to_string()).font_family("Fira Sans").size(20.sp()).color(WHITE).single_line()),
-                Text(format!("{value}")).font_family("Fira Sans Condensed").size(18.sp()).color(ACCENT).single_line(),
-                Box(Modifier::new().width(44.dp()).height(40.dp()).clip_rounded(8.dp()).background(ROW_BG).content_alignment(Alignment::Center)
-                    .on_click({ let p = data.pending.clone(); let k = key.to_string(); move || { *p.borrow_mut() = Some(PanelAction::EditorSetNumber(k.clone(), (value + 1).min(max))); repose_core::request_frame(); } }))
-                .child(Text("+".to_string()).font_family("Fira Sans").size(20.sp()).color(WHITE).single_line()),
-            ]),
-        );
+        rows.push(stepper(data, label, value.to_string(),
+            PanelAction::EditorSetNumber(key.into(), value.saturating_sub(1).max(min)),
+            PanelAction::EditorSetNumber(key.into(), value.saturating_add(1).min(max))));
     };
     let geti = |key: &str| snap.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
     match tab {
         0 => {
             rows.push(section_title("Player"));
-            rows.push(row_button("Player Name".into(), snap.get("playerName").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, &data.pending, PanelAction::SetSetting("__editorPick:text:playerName".into(), json!(true))));
-            rows.push(row_button("Horse Name".into(), snap.get("horseName").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, &data.pending, PanelAction::SetSetting("__editorPick:text:horseName".into(), json!(true))));
+            rows.push(row_button("Player Name".into(), snap.get("playerName").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, data, PanelAction::EditorPicker("text:playerName".into())));
+            rows.push(row_button("Horse Name".into(), snap.get("horseName").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, data, PanelAction::EditorPicker("text:horseName".into())));
             num_row(&mut rows, data, "Max Health", "maxLife", geti("maxLife"), 0, 65535);
             num_row(&mut rows, data, "Health", "life", geti("life"), 0, 65535);
             num_row(&mut rows, data, "Rupees", "rupees", geti("rupees"), 0, geti("rupeeMax"));
@@ -1352,17 +1277,17 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
             for (key, label) in [("equipX", "Equip X"), ("equipY", "Equip Y"), ("comboX", "Combo Equip X"), ("comboY", "Combo Equip Y")] {
                 let id = geti(key);
                 let name = snap.get("equipItems").and_then(|v| v.as_array()).and_then(|items| items.iter().find(|i| i.get("id").and_then(|x| x.as_i64()) == Some(id))).and_then(|i| i.get("name")).and_then(|v| v.as_str()).unwrap_or("None").to_string();
-                rows.push(row_button(label.into(), name, false, &data.pending, PanelAction::SetSetting(format!("__editorPick:{key}"), json!(true))));
+                rows.push(row_button(label.into(), name, false, data, PanelAction::EditorPicker(format!("{key}"))));
             }
             for (key, label) in [("clothes", "Clothes"), ("sword", "Sword"), ("shield", "Shield"), ("scent", "Scent")] {
                 let id = geti(key);
                 let name = snap.get("equipItems").and_then(|v| v.as_array()).and_then(|items| items.iter().find(|i| i.get("id").and_then(|x| x.as_i64()) == Some(id))).and_then(|i| i.get("name")).and_then(|v| v.as_str()).unwrap_or("None").to_string();
-                rows.push(row_button(label.into(), name, false, &data.pending, PanelAction::SetSetting(format!("__editorPick:{key}"), json!(true))));
+                rows.push(row_button(label.into(), name, false, data, PanelAction::EditorPicker(format!("{key}"))));
             }
             let wallet_names = ["Normal", "Big", "Giant"];
-            rows.push(row_button("Wallet Size".into(), wallet_names.get(geti("wallet") as usize).copied().unwrap_or("?").into(), false, &data.pending, PanelAction::EditorSetNumber("wallet".into(), (geti("wallet") + 1) % 3)));
+            rows.push(row_button("Wallet Size".into(), wallet_names.get(geti("wallet") as usize).copied().unwrap_or("?").into(), false, data, PanelAction::EditorSetNumber("wallet".into(), (geti("wallet") + 1) % 3)));
             let form_names = ["Human", "Wolf"];
-            rows.push(row_button("Form".into(), form_names.get(geti("form") as usize).copied().unwrap_or("?").into(), false, &data.pending, PanelAction::EditorSetNumber("form".into(), 1 - geti("form"))));
+            rows.push(row_button("Form".into(), form_names.get(geti("form") as usize).copied().unwrap_or("?").into(), false, data, PanelAction::EditorSetNumber("form".into(), 1 - geti("form"))));
             rows.push(section_title("World"));
             num_row(&mut rows, data, "Day", "day", geti("day"), 0, 65535);
             num_row(&mut rows, data, "Hour", "hour", geti("hour"), 0, 23);
@@ -1372,25 +1297,25 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
         }
         1 => {
             rows.push(section_title("Save Location"));
-            rows.push(row_button("Stage".into(), snap.get("stageLabel").and_then(|v| v.as_str()).unwrap_or("").to_string(), true, &data.pending, PanelAction::ClosePanel));
+            rows.push(row_button("Stage".into(), snap.get("stageLabel").and_then(|v| v.as_str()).unwrap_or("").to_string(), true, data, PanelAction::ClosePanel));
             num_row(&mut rows, data, "Room", "roomNo", geti("roomNo"), -128, 127);
             num_row(&mut rows, data, "Spawn ID", "spawnId", geti("spawnId"), 0, 255);
             rows.push(section_title("Horse Location"));
-            rows.push(row_button("Horse Position".into(), snap.get("horsePos").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, &data.pending, PanelAction::SetSetting("__editorPick:text:horsePos".into(), json!(true))));
+            rows.push(row_button("Horse Position".into(), snap.get("horsePos").and_then(|v| v.as_str()).unwrap_or("").to_string(), false, data, PanelAction::EditorPicker("text:horsePos".into())));
             num_row(&mut rows, data, "Horse Angle", "horseAngle", geti("horseAngle"), -32768, 32767);
-            rows.push(row_button("Horse Stage".into(), snap.get("horseStageLabel").and_then(|v| v.as_str()).unwrap_or("").to_string(), true, &data.pending, PanelAction::ClosePanel));
+            rows.push(row_button("Horse Stage".into(), snap.get("horseStageLabel").and_then(|v| v.as_str()).unwrap_or("").to_string(), true, data, PanelAction::ClosePanel));
             num_row(&mut rows, data, "Horse Room", "horseRoom", geti("horseRoom"), -128, 127);
             num_row(&mut rows, data, "Horse Spawn ID", "horseSpawn", geti("horseSpawn"), 0, 255);
         }
         2 => {
             rows.push(section_title("Item Wheel"));
-            rows.push(row_button("Default All".into(), "".into(), false, &data.pending, PanelAction::SetSetting("__editorDefaultSlots".into(), json!(true))));
-            rows.push(row_button("Clear All".into(), "".into(), false, &data.pending, PanelAction::SetSetting("__editorClearSlots".into(), json!(true))));
+            rows.push(row_button("Default All".into(), "".into(), false, data, PanelAction::EditorSetNumber("__slotDefaults".into(), 0)));
+            rows.push(row_button("Clear All".into(), "".into(), false, data, PanelAction::EditorSetNumber("__slotClear".into(), 0)));
             if let Some(slots) = snap.get("slots").and_then(|v| v.as_array()) {
                 for (slot, id) in slots.iter().enumerate() {
                     let item_id = id.as_i64().unwrap_or(0);
                     let name = snap.get("equipItems").and_then(|v| v.as_array()).and_then(|items| items.iter().find(|i| i.get("id").and_then(|x| x.as_i64()) == Some(item_id))).and_then(|i| i.get("name")).and_then(|v| v.as_str()).unwrap_or("None").to_string();
-                    rows.push(row_button(format!("Slot {slot:02}"), name, false, &data.pending, PanelAction::SetSetting(format!("__editorPick:slot{slot}"), json!(true))));
+                    rows.push(row_button(format!("Slot {slot:02}"), name, false, data, PanelAction::EditorPicker(format!("slot{slot}"))));
                 }
             }
             rows.push(section_title("Amounts"));
@@ -1410,45 +1335,45 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
             num_row(&mut rows, data, "Water Bombs Max", "capWaterBombs", geti("capWaterBombs"), 0, 255);
             num_row(&mut rows, data, "Bomblings Max", "capBomblings", geti("capBomblings"), 0, 255);
             rows.push(section_title("Flags"));
-            rows.push(row_button("Obtained Items".into(), "Edit".into(), false, &data.pending, PanelAction::SetSetting("__editorPick:obtained".into(), json!(true))));
+            rows.push(row_button("Obtained Items".into(), "Edit".into(), false, data, PanelAction::EditorPicker("obtained".into())));
         }
         3 => {
             rows.push(section_title("Equipment"));
             for group in ["swords", "shields"] {
                 let owned = snap.get(group).and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.get("owned").and_then(|x| x.as_bool()).unwrap_or(false)).count()).unwrap_or(0);
                 let total = snap.get(group).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-                rows.push(row_button(group.to_string(), format!("{owned} / {total}"), false, &data.pending, PanelAction::SetSetting(format!("__editorPick:group:{group}"), json!(true))));
+                rows.push(row_button(group.to_string(), format!("{owned} / {total}"), false, data, PanelAction::EditorPicker(format!("group:{group}"))));
             }
             let clothing_owned = snap.get("clothingOwned").and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.as_bool().unwrap_or(false)).count()).unwrap_or(0);
-            rows.push(row_button("Clothing".into(), format!("{clothing_owned} / 4"), false, &data.pending, PanelAction::SetSetting("__editorPick:group:clothing".into(), json!(true))));
+            rows.push(row_button("Clothing".into(), format!("{clothing_owned} / 4"), false, data, PanelAction::EditorPicker("group:clothing".into())));
             rows.push(section_title("Key Items"));
             let fused_owned = snap.get("fusedShadows").and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.as_bool().unwrap_or(false)).count()).unwrap_or(0);
-            rows.push(row_button("Fused Shadows".into(), format!("{fused_owned} / 3"), false, &data.pending, PanelAction::SetSetting("__editorPick:group:fused".into(), json!(true))));
+            rows.push(row_button("Fused Shadows".into(), format!("{fused_owned} / 3"), false, data, PanelAction::EditorPicker("group:fused".into())));
             let mirror_owned = snap.get("mirrorShards").and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.as_bool().unwrap_or(false)).count()).unwrap_or(0);
-            rows.push(row_button("Mirror Shards".into(), format!("{mirror_owned} / 3"), false, &data.pending, PanelAction::SetSetting("__editorPick:group:mirrors".into(), json!(true))));
+            rows.push(row_button("Mirror Shards".into(), format!("{mirror_owned} / 3"), false, data, PanelAction::EditorPicker("group:mirrors".into())));
             rows.push(section_title("Health & Souls"));
-            rows.push(row_button("Poe Souls".into(), format!("{} / 60", geti("poeSouls")), false, &data.pending, PanelAction::SetSetting("__editorPick:group:poe".into(), json!(true))));
-            rows.push(row_button("Max Life".into(), format!("{} hearts + {} pieces", geti("maxLife") / 5, geti("maxLife") % 5), false, &data.pending, PanelAction::SetSetting("__editorPick:group:maxlife".into(), json!(true))));
+            rows.push(row_button("Poe Souls".into(), format!("{} / 60", geti("poeSouls")), false, data, PanelAction::EditorPicker("group:poe".into())));
+            rows.push(row_button("Max Life".into(), format!("{} hearts + {} pieces", geti("maxLife") / 5, geti("maxLife") % 5), false, data, PanelAction::EditorPicker("group:maxlife".into())));
             rows.push(section_title("Golden Bugs"));
             if let Some(bugs) = snap.get("bugs").and_then(|v| v.as_array()) {
                 for (i, bug) in bugs.iter().enumerate() {
                     let name = bug.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let label = bug.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    rows.push(row_button(name, label, false, &data.pending, PanelAction::SetSetting(format!("__editorPick:bug{i}"), json!(true))));
+                    rows.push(row_button(name, label, false, data, PanelAction::EditorPicker(format!("bug{i}"))));
                 }
             }
             rows.push(section_title("Skills"));
             let skill_owned = snap.get("hiddenSkills").and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.as_bool().unwrap_or(false)).count()).unwrap_or(0);
-            rows.push(row_button("Hidden Skills".into(), format!("{skill_owned} / 7"), false, &data.pending, PanelAction::SetSetting("__editorPick:group:skills".into(), json!(true))));
+            rows.push(row_button("Hidden Skills".into(), format!("{skill_owned} / 7"), false, data, PanelAction::EditorPicker("group:skills".into())));
             rows.push(section_title("Logs"));
             let letter_owned = snap.get("letters").and_then(|v| v.as_array()).map(|a| a.iter().filter(|e| e.as_bool().unwrap_or(false)).count()).unwrap_or(0);
-            rows.push(row_button("Postman Letters".into(), format!("{letter_owned} / 16"), false, &data.pending, PanelAction::SetSetting("__editorPick:group:letters".into(), json!(true))));
+            rows.push(row_button("Postman Letters".into(), format!("{letter_owned} / 16"), false, data, PanelAction::EditorPicker("group:letters".into())));
             rows.push(section_title("Fishing Log"));
             if let Some(fish) = snap.get("fish").and_then(|v| v.as_array()) {
                 for (i, entry) in fish.iter().enumerate() {
                     let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let label = entry.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    rows.push(row_button(name, label, false, &data.pending, PanelAction::SetSetting(format!("__editorPick:fish{i}"), json!(true))));
+                    rows.push(row_button(name, label, false, data, PanelAction::EditorPicker(format!("fish{i}"))));
                 }
             }
         }
@@ -1461,24 +1386,24 @@ fn editor_dev_view(data: &PanelData, tab: usize, picking: &Option<String>) -> Vi
         _ => {
             rows.push(section_title("Options"));
             let vib = snap.get("vibration").and_then(|v| v.as_bool()).unwrap_or(false);
-            rows.push(row_button("Enable Vibration".into(), if vib { "On" } else { "Off" }.into(), false, &data.pending, PanelAction::EditorSetBool("vibration".into(), !vib)));
+            rows.push(row_button("Enable Vibration".into(), if vib { "On" } else { "Off" }.into(), false, data, PanelAction::EditorSetBool("vibration".into(), !vib)));
             let targets = ["Hold", "Switch"];
-            rows.push(row_button("Target Type".into(), targets.get(geti("targetType") as usize).copied().unwrap_or("?").into(), false, &data.pending, PanelAction::EditorSetNumber("targetType".into(), (geti("targetType") + 1) % 2)));
+            rows.push(row_button("Target Type".into(), targets.get(geti("targetType") as usize).copied().unwrap_or("?").into(), false, data, PanelAction::EditorSetNumber("targetType".into(), (geti("targetType") + 1) % 2)));
             let sounds = ["Mono", "Stereo", "Surround"];
-            rows.push(row_button("Sound".into(), sounds.get(geti("soundMode") as usize).copied().unwrap_or("?").into(), false, &data.pending, PanelAction::EditorSetNumber("soundMode".into(), (geti("soundMode") + 1) % 3)));
+            rows.push(row_button("Sound".into(), sounds.get(geti("soundMode") as usize).copied().unwrap_or("?").into(), false, data, PanelAction::EditorSetNumber("soundMode".into(), (geti("soundMode") + 1) % 3)));
         }
     }
-    tabbed_box("Editor", data, tab_row_view, rows)
+    tabbed_box(data, tab_row_view, rows)
 }
 
 pub fn panel_view(data: &PanelData) -> View {
-    match &data.panel {
+    let view = match &data.panel {
         Some(Panel::Settings { tab }) => settings_view(data, *tab),
         Some(Panel::Mods { online, selected }) => mods_view(data, *online, selected),
         Some(Panel::Saves { save_name, backups_open }) => saves_view(data, save_name, *backups_open),
         Some(Panel::Logs { .. }) => logs_view(data),
         Some(Panel::Console) => console_view(data),
-        Some(Panel::Tuner) => tuner_view(data),
+        Some(Panel::Tuner(key)) => tuner_view(data, key),
         Some(Panel::Warp { region, map, room, point, layer, internal }) => {
             warp_view(data, *region, *map, *room, *point, *layer, *internal)
         }
@@ -1486,7 +1411,9 @@ pub fn panel_view(data: &PanelData) -> View {
         Some(Panel::Achievements) => achievements_view(data),
         Some(Panel::EditorDev { tab, picking }) => editor_dev_view(data, *tab, picking),
         None => ZStack(Modifier::new().fill_max_size()).child(vec![]),
-    }
+    };
+    data.clamp_selection();
+    view
 }
 
 pub fn menu_bar_view(data: &PanelData, advanced: bool, speedrun: bool, achievements_visible: bool) -> View {
@@ -1504,64 +1431,13 @@ pub fn menu_bar_view(data: &PanelData, advanced: bool, speedrun: bool, achieveme
         tabs.push(("Reset Run", PanelAction::ResetRun));
     }
     tabs.push(("Quit", PanelAction::QuitGame));
-    let mut children = vec![];
-    for (label, action) in tabs {
-        let pending = data.pending.clone();
-        children.push(
-            Box(Modifier::new().clip_rounded(8.dp()).background(ROW_BG).padding_values(repose_core::PaddingValues { left: 14.dp(), right: 14.dp(), top: 6.dp(), bottom: 6.dp() })
-                .on_click(move || {
-                    *pending.borrow_mut() = Some(action.clone());
-                    repose_core::request_frame();
-                }))
-            .child(Text(label.to_string()).font_family("Fira Sans Condensed").size(19.sp()).color(TEXT).single_line()),
-        );
-    }
-    Box(Modifier::new().fill_max_width().background(Color(0, 0, 0, 100)).padding(10.dp()))
-        .child(Row(Modifier::new().gap(8.dp())).child(children))
+    let view = menu_strip(data, tabs);
+    data.clamp_selection();
+    view
 }
 
-pub fn toasts_view(data: &PanelData) -> View {
-    let mut children = vec![];
-    for toast in &data.toasts {
-        children.push(
-            Box(Modifier::new().width(360.dp()).clip_rounded(10.dp()).background(Color(20, 20, 20, 230)).padding(12.dp()))
-            .child(
-                Column(Modifier::new().gap(2.dp())).child(vec![
-                    Text(toast.title.clone()).font_family("Fira Sans Condensed").size(18.sp()).color(ACCENT).single_line(),
-                    Text(toast.content.clone()).font_family("Fira Sans").size(15.sp()).color(TEXT),
-                ]),
-            ),
-        );
-    }
-    Box(Modifier::new().fill_max_width().padding(10.dp()).content_alignment(Alignment::TopEnd))
-        .child(Column(Modifier::new().gap(8.dp())).child(children))
-}
-
-pub fn modal_view(modal: &Modal, pending: &Rc<RefCell<Option<PanelAction>>>) -> View {
-    let mut buttons = vec![];
-    for (label, action) in &modal.actions {
-        let pending = pending.clone();
-        let action = action.clone();
-        buttons.push(
-            Box(Modifier::new().clip_rounded(8.dp()).background(ROW_HOVER).padding_values(repose_core::PaddingValues { left: 16.dp(), right: 16.dp(), top: 8.dp(), bottom: 8.dp() })
-                .on_click(move || {
-                    *pending.borrow_mut() = Some(action.clone());
-                    repose_core::request_frame();
-                }))
-            .child(Text(label.clone()).font_family("Fira Sans Condensed").size(19.sp()).color(WHITE).single_line()),
-        );
-    }
-    Box(Modifier::new().fill_max_size().background(Color(0, 0, 0, 130)).content_alignment(Alignment::Center))
-        .child(
-            Box(Modifier::new().width(480.dp()).clip_rounded(14.dp()).background(POPUP_BG).padding(20.dp()))
-            .child(
-                Column(Modifier::new().gap(14.dp())).child(vec![
-                    Text(modal.title.clone()).font_family("Fira Sans Condensed").size(24.sp()).color(ACCENT).single_line(),
-                    Text(modal.body.clone()).font_family("Fira Sans").size(16.sp()).color(TEXT),
-                    Row(Modifier::new().gap(10.dp())).child(buttons),
-                ]),
-            ),
-        )
+pub fn modal_view(modal: &Modal, data: &PanelData) -> View {
+    dialog(data, modal)
 }
 
 impl From<Panel> for PanelAction {
@@ -1570,6 +1446,6 @@ impl From<Panel> for PanelAction {
     }
 }
 
-pub fn sentry_available(data: &PanelData) -> bool {
-    data.sentry_ok
+pub fn setting_name(key: &str) -> &'static str {
+    options::row_for(key).map_or("Value", |row| row.label)
 }
