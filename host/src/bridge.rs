@@ -407,121 +407,6 @@ fn dlsym_required(name: &str) -> *mut c_void {
     unsafe { ffi::dlsym(std::ptr::null_mut(), symbol.as_ptr()) }
 }
 
-#[cfg(target_os = "android")]
-fn register_sdl_natives(env: *mut jni::sys::JNIEnv, class: jni::sys::jclass, symbol: &str) {
-    let setup = dlsym_required(symbol);
-    if setup.is_null() {
-        return;
-    }
-    let name = std::ffi::CString::new("nativeSetupJNI").unwrap();
-    let signature = std::ffi::CString::new("()V").unwrap();
-    let method = jni::sys::JNINativeMethod {
-        name: name.as_ptr() as *mut _,
-        signature: signature.as_ptr() as *mut _,
-        fnPtr: setup as *mut c_void,
-    };
-    unsafe {
-        let register = (**env).v1_1.RegisterNatives;
-        let _ = register(env, class, &method, 1);
-        let call: extern "C" fn(*mut jni::sys::JNIEnv, jni::sys::jclass) =
-            std::mem::transmute(setup);
-        call(env, class);
-    }
-    std::mem::forget((name, signature));
-}
-
-#[cfg(target_os = "android")]
-fn load_class<'local>(
-    env: &mut jni::Env<'local>,
-    loader: &jni::objects::JObject<'_>,
-    name: &str,
-) -> Result<jni::objects::JClass<'local>, jni::errors::Error> {
-    use jni::objects::{JClass, JValue};
-    let name_value = env.new_string(name)?;
-    let class = env
-        .call_method(
-            loader,
-            jni::jni_str!("loadClass"),
-            jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-            &[JValue::Object(&name_value)],
-        )?
-        .l()?;
-    Ok(unsafe { JClass::from_raw(env, class.as_raw() as jni::sys::jclass) })
-}
-
-#[cfg(target_os = "android")]
-fn setup_sdl_jni() {
-    let Ok(context) = std::panic::catch_unwind(ndk_context::android_context) else {
-        return;
-    };
-    let vm = unsafe { jni::JavaVM::from_raw(context.vm() as *mut jni::sys::JavaVM) };
-    let _ = vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-        use jni::objects::{JClass, JObject, JValue};
-        use jni::sys::jobject;
-        let activity = unsafe { JObject::from_raw(env, context.context() as jobject) };
-        let loader = env
-            .call_method(
-                &activity,
-                jni::jni_str!("getClassLoader"),
-                jni::jni_sig!("()Ljava/lang/ClassLoader;"),
-                &[],
-            )?
-            .l()?;
-        let env_ptr = env.get_raw();
-        if let Ok(sdl_init) = load_class(env, &loader, "dev.twilitrealm.duskhost.SdlInit") {
-            let _ = env.call_static_method(
-                &sdl_init,
-                jni::jni_str!("setup"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-        }
-        if let Ok(sdl_class) = load_class(env, &loader, "org.libsdl.app.SDL") {
-            let _ = env.call_static_method(
-                &sdl_class,
-                jni::jni_str!("setContext"),
-                jni::jni_sig!("(Landroid/app/Activity;)V"),
-                &[JValue::Object(&activity)],
-            );
-        }
-        if let Ok(sdl_activity) = load_class(env, &loader, "org.libsdl.app.SDLActivity") {
-            register_sdl_natives(
-                env_ptr,
-                sdl_activity.as_raw() as jni::sys::jclass,
-                "Java_org_libsdl_app_SDLActivity_nativeSetupJNI",
-            );
-        }
-        for manager in [
-            "org.libsdl.app.SDLControllerManager",
-            "org.libsdl.app.SDLAudioManager",
-        ] {
-            if let Ok(class) = load_class(env, &loader, manager) {
-                let symbol = format!(
-                    "Java_{}_nativeSetupJNI",
-                    manager.replace('.', "_")
-                );
-                register_sdl_natives(
-                    env_ptr,
-                    class.as_raw() as jni::sys::jclass,
-                    &symbol,
-                );
-                let _ = env.call_static_method(
-                    &class,
-                    jni::jni_str!("initialize"),
-                    jni::jni_sig!("()V"),
-                    &[],
-                );
-            }
-        }
-        let ready = dlsym_required("SDL_SetMainReady");
-        if !ready.is_null() {
-            let call: extern "C" fn() = unsafe { std::mem::transmute(ready) };
-            call();
-        }
-        Ok(())
-    });
-}
-
 pub fn init(width: u32, height: u32, disc: &std::path::Path) {
     {
         let thread = GAME_THREAD.lock().unwrap();
@@ -539,8 +424,6 @@ pub fn init(width: u32, height: u32, disc: &std::path::Path) {
     *START_MODE.lock().unwrap() = Some(config["game.speedrunMode"] == true
         && config["game.lastSelectedGameModeId"] == "vanilla_speedrun");
     controls::reset();
-    #[cfg(target_os = "android")]
-    setup_sdl_jni();
     set_env("DUSK_CORE_HIDDEN", "1");
     set_env("DUSK_HOST_HIDDEN", "1");
     unsafe {
@@ -662,26 +545,6 @@ pub fn shutdown() {
         let _ = handle.join();
         COMMANDS.lock().unwrap().clear();
     }
-}
-
-#[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_twilitrealm_duskhost_SdlInit_setup(
-    env: *mut jni::sys::JNIEnv,
-    _class: jni::sys::jclass,
-) {
-    let on_load = dlsym_required("JNI_OnLoad");
-    if on_load.is_null() || env.is_null() {
-        return;
-    }
-    let mut vm: *mut jni::sys::JavaVM = std::ptr::null_mut();
-    let get_vm = unsafe { (**env).v1_1.GetJavaVM };
-    if get_vm(env, &mut vm) != jni::sys::JNI_OK || vm.is_null() {
-        return;
-    }
-    let call: extern "C" fn(*mut jni::sys::JavaVM, *mut c_void) -> i32 =
-        std::mem::transmute(on_load);
-    call(vm, std::ptr::null_mut());
 }
 
 #[cfg(target_os = "android")]

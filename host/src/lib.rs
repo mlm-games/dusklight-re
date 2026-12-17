@@ -518,6 +518,9 @@ impl Host {
 
     fn handle_back_request(&mut self) {
         if !self.can_handle_back() {
+            if self.core_initialized && !self.prelaunch {
+                self.act(ui::Action::Menu);
+            }
             return;
         }
         if self.panel_data.controller_capture.is_some() {

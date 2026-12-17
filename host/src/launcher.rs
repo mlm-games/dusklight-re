@@ -78,8 +78,9 @@ impl Host {
         if let Some(error) = migration_error {
             self.notice("Data Migration", format!("Data migration is incomplete. It will be retried at the next launch.\n\n{error}"));
         }
-        self.prelaunch = self.panel_data.modal.is_some() || self.launcher.image.is_none() || std::env::var("DUSK_SCREEN")
-            .map_or(!self.setting_bool("backend.skipPreLaunchUI"), |value| value != "game");
+        let explicit_disc = std::env::var_os("DUSK_DISC_PATH").is_some();
+        self.prelaunch = self.panel_data.modal.is_some() || self.launcher.image.is_none() || (!explicit_disc && std::env::var("DUSK_SCREEN")
+            .map_or(!self.setting_bool("backend.skipPreLaunchUI"), |value| value != "game"));
         if !self.prelaunch {
             self.play();
         }
