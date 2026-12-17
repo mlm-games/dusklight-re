@@ -52,8 +52,8 @@ pub fn keyboard_actions(held: &HashSet<PhysicalKey>, prev: &HashSet<PhysicalKey>
     let pressed = |key| held.contains(&key) && !prev.contains(&key);
     if pressed(F1) { return vec![Menu]; }
     if pressed(Escape) { return vec![Back]; }
-    if pressed(PageUp) { return vec![Tab(-1)]; }
-    if pressed(PageDown) { return vec![Tab(1)]; }
+    if pressed(PageUp) { return vec![NavAction::Tab(-1)]; }
+    if pressed(PageDown) { return vec![NavAction::Tab(1)]; }
     if pressed(Enter) || pressed(NumpadEnter) || pressed(Space) { return vec![Confirm]; }
     Vec::new()
 }

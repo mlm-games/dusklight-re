@@ -5,7 +5,7 @@ use repose_core::{
     AlignItems, Alignment, Color, FontWeight, Modifier, PaddingValues, TextAlign, UnitExt, View,
 };
 use repose_ui::{
-    BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, ViewExt,
+    BasicTextField, Box, Column, Row, Text, TextFieldConfig, TextFieldState, TextStyle, ViewExt,
     ZStack,
 };
 use serde_json::{json, Value};
@@ -36,7 +36,7 @@ pub enum Panel {
     Console,
     Tuner(&'static str),
     Warp { region: usize, map: usize, room: usize, point: usize, layer: i32, internal: bool },
-    Controller { port: usize, capturing: Option<usize> },
+    Controller { port: usize },
     Achievements,
     EditorDev { tab: usize, picking: Option<String> },
 }
@@ -84,7 +84,6 @@ pub enum PanelAction {
     SaveEditorText,
     EndEditing,
     WarpGo,
-    BindCaptureStart(usize),
     BindClearPort(usize),
     ControllerAssign(usize, i64),
     ControllerPage(usize),
@@ -125,6 +124,19 @@ pub enum CaptureTarget {
     KeyAxis(usize, u16),
     PadButton(usize, u16),
     PadAxis(usize, u16),
+    Action(usize, usize),
+}
+
+impl CaptureTarget {
+    pub fn port(self) -> usize {
+        match self {
+            CaptureTarget::KeyButton(port, _)
+            | CaptureTarget::KeyAxis(port, _)
+            | CaptureTarget::PadButton(port, _)
+            | CaptureTarget::PadAxis(port, _)
+            | CaptureTarget::Action(port, _) => port,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +184,7 @@ pub struct PanelData {
     pub panel: Option<Panel>,
     pub pending: Rc<RefCell<Option<PanelAction>>>,
     pub modal: Option<Modal>,
+    pub modal_epoch: u64,
     pub menu_open: bool,
     pub settings: Option<Value>,
     pub initial: crate::preferences::Changes,
@@ -216,6 +229,20 @@ pub struct PanelData {
 impl PanelData {
     pub fn act(&self, action: PanelAction) {
         *self.pending.borrow_mut() = Some(action);
+    }
+
+    pub fn show_modal(&mut self, modal: Modal) {
+        self.number = None;
+        self.save_import = None;
+        self.modal_epoch = self.modal_epoch.wrapping_add(1);
+        self.modal = Some(modal);
+    }
+
+    pub fn hide_modal(&mut self) {
+        self.number = None;
+        self.save_import = None;
+        self.modal_epoch = self.modal_epoch.wrapping_add(1);
+        self.modal = None;
     }
 }
 
@@ -355,8 +382,8 @@ const INPUT_TAB: Tab = Tab {
         ]},
         Section { title: "Touch", rows: &[
             b("game.enableTouchControls", "Touch Controls"),
-            sp("touchLayout", "Customize Layout", "touchlayout"),
-            en("game.touchTargeting", "Touch Targeting", TARGET_LABELS),
+            Row { key: "touchLayout", label: "Customize Layout", kind: Kind::Special("touchlayout"), disabled: Disabled::TouchOff },
+            Row { key: "game.touchTargeting", label: "Touch Targeting", kind: Kind::Enum(TARGET_LABELS), disabled: Disabled::TouchOff },
             pctd("game.touchCameraXSensitivity", "Touch Camera X Sensitivity", 25, 400, 5, Disabled::TouchOff),
             pctd("game.touchCameraYSensitivity", "Touch Camera Y Sensitivity", 25, 400, 5, Disabled::TouchOff),
         ]},
@@ -831,19 +858,17 @@ fn warp_view(data: &PanelData, region_idx: usize, map_idx: usize, room_idx: usiz
     window_box("Warp", data, scroll_column(data, rows))
 }
 
-fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> View {
+fn controller_view(data: &PanelData, port: usize) -> View {
     use crate::input_map::{AxisSnapshot, DeviceInfo};
     let port = port.min(3);
     let tabs = ["Port 1", "Port 2", "Port 3", "Port 4"].into_iter().enumerate()
-        .map(|(port, title)| (title, Panel::Controller { port, capturing: None }.into())).collect();
+        .map(|(port, title)| (title, Panel::Controller { port }.into())).collect();
     let strip = tab_strip(data, port, tabs);
     let snapshot = &data.controllers.ports[port];
     let device: Option<DeviceInfo> = snapshot.device.clone();
     let keyboard = snapshot.keyboard_active;
     let mut rows = vec![];
-    if data.controller_capture.is_some() {
-        rows.push(row_button("Cancel Binding".into(), "".into(), false, data, PanelAction::ControllerCancelCapture));
-    }
+    rows.push(row_button("Cancel Binding".into(), "".into(), false, data, PanelAction::ControllerCancelCapture));
     rows.push(section_title("Device"));
     let selected_device = device.as_ref().map(|device| device.id as i64);
     rows.push(row_button(
@@ -1092,7 +1117,7 @@ fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> V
                         .and_then(|ports| ports.get(port))
                         .and_then(Value::as_i64)
                         .unwrap_or(-1);
-                    let is_capturing = capturing == Some(action_idx);
+                    let is_capturing = data.controller_capture == Some(CaptureTarget::Action(port, action_idx));
                     let label = if is_capturing {
                         if keyboard { "Press a key…".to_string() } else { "Press a button…".to_string() }
                     } else if value == -1 {
@@ -1107,7 +1132,7 @@ fn controller_view(data: &PanelData, port: usize, capturing: Option<usize>) -> V
                         label,
                         false,
                         data,
-                        PanelAction::BindCaptureStart(action_idx),
+                        PanelAction::ControllerCapture(CaptureTarget::Action(port, action_idx)),
                     ));
                 }
             }
@@ -1407,7 +1432,7 @@ pub fn panel_view(data: &PanelData) -> View {
         Some(Panel::Warp { region, map, room, point, layer, internal }) => {
             warp_view(data, *region, *map, *room, *point, *layer, *internal)
         }
-        Some(Panel::Controller { port, capturing }) => controller_view(data, *port, *capturing),
+        Some(Panel::Controller { port }) => controller_view(data, *port),
         Some(Panel::Achievements) => achievements_view(data),
         Some(Panel::EditorDev { tab, picking }) => editor_dev_view(data, *tab, picking),
         None => ZStack(Modifier::new().fill_max_size()).child(vec![]),

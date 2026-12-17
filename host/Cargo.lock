@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "backend-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 dependencies = [
  "bytemuck",
  "chapa",
@@ -1231,6 +1231,7 @@ dependencies = [
  "log",
  "repame-shell",
  "repose-core",
+ "repose-platform",
  "repose-render-wgpu",
  "repose-ui",
  "serde_json",
@@ -1239,12 +1240,13 @@ dependencies = [
  "ureq",
  "web-time",
  "wgpu",
+ "winit",
 ]
 
 [[package]]
 name = "console-input"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/console-input?rev=fbc0fbf3c6db21afec844aa53d6b4ac71962e097#fbc0fbf3c6db21afec844aa53d6b4ac71962e097"
+source = "git+https://github.com/mlm-games/console-input?rev=8b9dea3f1671ab369d47d5c46c339101ca3fba4f#8b9dea3f1671ab369d47d5c46c339101ca3fba4f"
 
 [[package]]
 name = "console-save-systems"
@@ -1677,7 +1679,7 @@ dependencies = [
 [[package]]
 name = "disasm"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 dependencies = [
  "chipi-macros",
 ]
@@ -1759,9 +1761,8 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "dpi"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+version = "0.1.1"
+source = "git+https://github.com/mlm-games/winit?rev=b7fd5a7078c182133720b06c0d8d90c4df8713df#b7fd5a7078c182133720b06c0d8d90c4df8713df"
 
 [[package]]
 name = "dtoa"
@@ -2862,7 +2863,7 @@ dependencies = [
 [[package]]
 name = "image"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 dependencies = [
  "tracing",
  "zerocopy",
@@ -3570,7 +3571,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "memfs"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 
 [[package]]
 name = "memmap2"
@@ -4919,7 +4920,7 @@ dependencies = [
 [[package]]
 name = "recko"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 dependencies = [
  "aes",
  "bytemuck",
@@ -4954,7 +4955,7 @@ dependencies = [
 [[package]]
 name = "recko-gxapi"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=3640ade2eeae6451ee6284ced49d01125946d75b#3640ade2eeae6451ee6284ced49d01125946d75b"
+source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
 dependencies = [
  "backend-wgpu",
  "pollster 0.4.0",
@@ -7650,8 +7651,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
+source = "git+https://github.com/mlm-games/winit?rev=b7fd5a7078c182133720b06c0d8d90c4df8713df#b7fd5a7078c182133720b06c0d8d90c4df8713df"
 dependencies = [
  "ahash",
  "android-activity",

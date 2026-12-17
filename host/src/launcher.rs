@@ -38,8 +38,7 @@ impl Launcher {
 
 impl Host {
     pub(crate) fn notice(&mut self, title: &str, body: impl Into<String>) {
-        self.panel_data.save_import = None;
-        self.panel_data.modal = Some(Modal {
+        self.panel_data.show_modal(Modal {
             title: title.into(),
             body: body.into(),
             actions: vec![("OK".into(), PanelAction::ModalClose)],
@@ -232,7 +231,7 @@ impl Host {
             Ok((image, false)) => {
                 self.launcher.pending = Some(image);
                 self.ui_state.disc_status.set(3);
-                self.panel_data.modal = Some(Modal {
+                self.panel_data.show_modal(Modal {
                     title: "Disc Verification".into(),
                     body: "The selected disc image did not pass hash verification. It may be corrupt or modified.".into(),
                     actions: vec![
@@ -274,7 +273,7 @@ impl Host {
         }
         if !self.setting_bool("backend.wasPresetChosen") {
             self.prelaunch = true;
-            self.panel_data.modal = Some(Modal {
+            self.panel_data.show_modal(Modal {
                 title: "Welcome to Dusklight".into(),
                 body: "Choose a preset to get started. You can change any setting later from the Settings menu.".into(),
                 actions: vec![("Classic".into(), PanelAction::Preset(true)), ("Dusklight".into(), PanelAction::Preset(false))],

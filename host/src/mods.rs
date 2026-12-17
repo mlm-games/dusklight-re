@@ -51,7 +51,7 @@ fn manifest(path: &Path) -> Result<Value> {
         ensure!(file.is_file() && file.size() <= MAX, "Invalid mod manifest.");
         file.take(MAX + 1).read_to_end(&mut data)?;
     }
-    ensure!(data.len() <= MAX, "Mod manifest is too large.");
+    ensure!(data.len() as u64 <= MAX, "Mod manifest is too large.");
     let mut info: Value = serde_json::from_slice(&data)?;
     let id = info["id"].as_str().filter(|id| valid_mod(id)).context("Invalid mod ID.")?.to_owned();
     if info["name"].as_str().is_none_or(str::is_empty) { info["name"] = json!(id); }

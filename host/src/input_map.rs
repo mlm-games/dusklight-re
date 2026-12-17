@@ -79,6 +79,11 @@ pub struct Mapper {
     devices: Vec<DeviceInfo>,
     mappings: HashMap<String, DeviceMapping>,
     files: HashMap<String, PathBuf>,
+    continuous_rumble: Option<(usize, f32)>,
+    last_continuous_frame: u64,
+    continuous_elapsed: u64,
+    frame: u64,
+    pulse_ms: u32,
 }
 
 impl Default for Mapper {
@@ -416,6 +421,11 @@ impl Mapper {
             devices: Vec::new(),
             mappings: HashMap::new(),
             files: HashMap::new(),
+            continuous_rumble: None,
+            last_continuous_frame: 0,
+            continuous_elapsed: 0,
+            frame: 0,
+            pulse_ms: 30,
         };
         mapper.reload();
         mapper
@@ -716,11 +726,29 @@ impl Mapper {
 
     pub fn rumble(&mut self, port: usize, low: u16, high: u16, duration: u32) {
         let device = self.device_for_port(port);
+        if duration == u32::MAX && low | high != 0 {
+            let pulse = crate::game_api::preferred_frame_rate().round().clamp(1., 120.) as u32 + 30;
+            self.pulse_ms = pulse;
+            let amplitude = low.max(high) as f32 / 65535.;
+            let pulsing = self.continuous_rumble
+                .filter(|(other, _)| *other == port)
+                .is_none_or(|(_, value)| (value - amplitude).abs() > 0.02);
+            if pulsing {
+                let mapping = device.as_ref().map(|device| self.mapping_for(device));
+                self.deliver(port, device, mapping, low, high, pulse);
+            }
+            self.continuous_rumble = Some((port, amplitude));
+            self.last_continuous_frame = self.continuous_elapsed;
+            return;
+        }
+        if low | high == 0 && self.continuous_rumble.is_some_and(|(other, _)| other == port) {
+            self.continuous_rumble = None;
+        }
         let mapping = device.as_ref().map(|device| self.mapping_for(device));
-        let (low, high) = if let Some(mapping) = &mapping {
-            (if low == 0 { 0 } else { mapping.rumble_low }, if high == 0 { 0 } else { mapping.rumble_high })
-        } else { (low, high) };
-        let duration = if low == 0 && high == 0 { 0 } else { duration };
+        self.deliver(port, device, mapping, low, high, duration);
+    }
+
+    fn deliver(&mut self, port: usize, device: Option<DeviceInfo>, mapping: Option<DeviceMapping>, low: u16, high: u16, duration: u32) {
         let low = low as f32 / 65535.;
         let high = high as f32 / 65535.;
         #[cfg(target_os = "android")]
@@ -736,6 +764,24 @@ impl Mapper {
         }
         #[cfg(not(target_os = "android"))]
         repose_core::rumble::push(low, high, duration);
+    }
+
+    pub fn advance(&mut self, elapsed_ms: u32) {
+        self.frame += 1;
+        self.continuous_elapsed += elapsed_ms as u64;
+        let Some((port, amplitude)) = self.continuous_rumble else {
+            self.last_continuous_frame = self.continuous_elapsed;
+            return;
+        };
+        if elapsed_ms == 0 { return; }
+        if self.continuous_elapsed - self.last_continuous_frame >= self.pulse_ms as u64 {
+            self.last_continuous_frame = self.continuous_elapsed;
+            let value = (amplitude * 65535.) as u16;
+            let device = self.device_for_port(port);
+            let mapping = device.as_ref().map(|device| self.mapping_for(device));
+            let low_high = mapping.as_ref().map_or((value, value), |m| (m.rumble_low, m.rumble_high));
+            self.deliver(port, device, mapping, low_high.0, low_high.1, self.pulse_ms);
+        }
     }
 
     pub fn test_rumble(&mut self, port: usize, on: bool) {
@@ -785,6 +831,8 @@ impl Mapper {
 fn converge(target: &mut PadStatus, other: &PadStatus) {
     console_input::merge_virtual_status(target, other);
 }
+
+
 
 #[cfg(target_os = "android")]
 fn rumble_controller(id: u32, low: f32, high: f32, duration: u32) -> bool {

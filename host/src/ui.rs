@@ -78,7 +78,7 @@ pub enum Action {
 pub const LAUNCHER_ACTIONS: [Action; 4] =
     [Action::SelectDiscOrPlay, Action::Settings, Action::Mods, Action::Quit];
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct State {
     pub hover: [Rc<Cell<bool>>; 4],
     pub focus: Rc<Cell<usize>>,
@@ -103,6 +103,20 @@ pub struct State {
 impl State {
     pub fn button_hit(&self, point: Vec2) -> Option<usize> {
         self.button_bounds.get().iter().position(|rect| rect.is_some_and(|rect| rect.contains(point)))
+    }
+
+    pub fn button_disabled(&self, index: usize) -> bool {
+        index == 2 && !self.mods_ready.get()
+            || index == 0 && self.disc_status.get() == 2
+    }
+
+    pub fn activate_launcher(&self, index: usize) -> bool {
+        if index >= LAUNCHER_ACTIONS.len() || self.button_disabled(index) {
+            return false;
+        }
+        self.activation.set(Some(LAUNCHER_ACTIONS[index]));
+        repose_core::request_frame();
+        true
     }
 }
 
@@ -203,9 +217,10 @@ fn button(
     } else {
         LinearGradient::horizontal(TRANSPARENT, TRANSPARENT)
     };
-    let press = state.activation.clone();
     let focused = state.focused.clone();
     let panel = state.panel.clone();
+    let activation = state.activation.clone();
+    let candidate = state.clone();
     let bounds = state.button_bounds.clone();
     Box(Modifier::new()
         .width(width.dp())
@@ -225,9 +240,8 @@ fn button(
             bounds.set(buttons);
         })
         .on_click(move || {
-            if !disabled && focused.get() && panel.borrow().is_empty() {
-                press.set(Some(LAUNCHER_ACTIONS[index]));
-                repose_core::request_frame();
+            if focused.get() && panel.borrow().is_empty() {
+                candidate.activate_launcher(index);
             }
         }))
     .child(
@@ -374,7 +388,7 @@ pub fn view(
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let disabled = i == 2 && !state.mods_ready.get() || i == 0 && disc_status == "verifying";
+            let disabled = state.button_disabled(i);
             let mut button = button(
                 i,
                 label.to_string(),

@@ -1,7 +1,7 @@
 use crate::abi::HostInput;
 use crate::gameui::{ACCENT, TEXT, WHITE};
 use repose_core::{Alignment, Color, FontWeight, Modifier, PaddingValues, UnitExt, View};
-use repose_ui::{Box, Column, Row, Text, ViewExt};
+use repose_ui::{Box, Column, Row, Text, TextStyle, ViewExt};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};

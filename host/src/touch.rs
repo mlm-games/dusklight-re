@@ -645,7 +645,7 @@ impl EditorState {
             return;
         }
         let Some(drag) = self.drag.as_mut().filter(|drag| drag.touch_id == id) else { return };
-        if kind == PointerEventKind::Cancel {
+        if matches!(kind, PointerEventKind::Cancel) {
             self.cancel_drag();
             return;
         }

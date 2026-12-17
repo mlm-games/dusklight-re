@@ -165,6 +165,7 @@ struct Host {
     last_aspect_sent: i32,
     saved_settings: settings::HostSettings,
     fullscreen: Option<bool>,
+    last_advance: Instant,
     #[cfg(all(target_os = "android", feature = "real-core"))]
     presentation_fps: Option<f32>,
 }
@@ -234,6 +235,7 @@ impl Host {
             last_aspect_sent: -99,
             saved_settings: loaded_settings,
             fullscreen: None,
+            last_advance: now,
             #[cfg(all(target_os = "android", feature = "real-core"))]
             presentation_fps: None,
         };
@@ -348,6 +350,8 @@ impl Host {
         let focused = window_active || background_input;
         if self.core_initialized {
             self.core.pause(focus_pause || audio::paused() || self.prelaunch);
+            self.input_mapper.advance(self.last_advance.elapsed().as_millis() as u32);
+            self.last_advance = Instant::now();
             #[cfg(feature = "real-core")]
             if let Some((low, high, duration)) = bridge::take_rumble() {
                 self.input_mapper.rumble(0, low, high, if focused && !audio::paused() { duration } else { 0 });
@@ -370,7 +374,11 @@ impl Host {
             }
         }
         self.drain_touches(sched, window_active);
-        let accepted = self.runtime.accept_input(&mut self.input, blocked || was_blocked);
+        let other_held = self.editor.is_some()
+            || self.panel_data.modal.is_some()
+            || self.panel_data.panel.is_some()
+            || self.panel_data.menu_open;
+        let accepted = self.runtime.accept_input(&mut self.input, blocked || was_blocked, other_held);
         if self.core_initialized {
             let mut pads = mapped;
             if !accepted {
@@ -515,11 +523,6 @@ impl Host {
         if self.panel_data.controller_capture.is_some() {
             self.panel_data.controller_capture = None;
             self.panel_data.controller_capture_armed = false;
-        } else if let Some(gameui::Panel::Controller { capturing, .. }) =
-            self.panel_data.panel.as_mut()
-            && capturing.is_some()
-        {
-            *capturing = None;
         } else if self.panel_data.text_focused.get() {
             self.end_editing();
         } else {
@@ -657,7 +660,7 @@ impl Host {
                 && let Some(index) = hit(start)
                 && hit(position) == Some(index)
             {
-                self.ui_state.activation.set(Some(ui::LAUNCHER_ACTIONS[index]));
+                self.ui_state.activate_launcher(index);
             }
             if tracker.event(id, event, position, sched.scale, Instant::now()) {
                 self.touch_menu_pending.set(self.touch_menu_pending.get() + 1);
@@ -671,7 +674,7 @@ impl Host {
             Some(gameui::Panel::Controller { port, .. }) => port,
             _ => 0,
         };
-        let pad = self.assigned_pad(sched, nav_port).or_else(|| sched.gamepads.first());
+        let pad = self.assigned_pad(sched, nav_port);
         let synthetic_pad;
         let pad = if self.injected_pad.is_empty() && self.injected_axes.is_empty() {
             pad
@@ -718,43 +721,10 @@ impl Host {
         } else if self.panel_data.text_focused.get() {
             if actions.contains(&nav::NavAction::Back) { self.end_editing(); }
             actions.clear();
-        } else if let Some(capture) = self.panel_data.controller_capture {
-            self.handle_controller_capture(sched, capture);
-            actions.clear();
-        } else if let Some(gameui::Panel::Controller { port, capturing: Some(index) }) = self.panel_data.panel
+        } else if let Some(capture) = self.panel_data.controller_capture
             && self.panel_data.modal.is_none()
         {
-            let cancel = held.contains(&PhysicalKey::Escape);
-            if !cancel && !self.panel_data.controller_capture_armed {
-                self.panel_data.controller_capture_armed = self.capture_neutral(sched, port);
-                self.prev_keys = held.clone();
-                self.prev_pad = pad.map(|p| p.pressed.clone()).unwrap_or_default();
-                return;
-            }
-            let mut captured = None;
-            if !cancel && self.input_mapper.keyboard_active(port) {
-                captured = held
-                    .difference(&self.prev_keys)
-                    .filter(|key| **key != PhysicalKey::Escape)
-                    .map(|key| input_map::scancode_from_physical(*key))
-                    .find(|scancode| *scancode > 0);
-            } else if !cancel {
-                let pad = self.assigned_pad(sched, port).or(pad);
-                captured = pad.and_then(|pad| {
-                    pad.pressed
-                        .difference(&self.prev_pad)
-                        .copied()
-                        .map(binding_button)
-                        .min()
-                });
-            }
-            if !cancel && let Some(button) = captured && let Some(key) = preferences::binding_key(port, index) {
-                self.apply_setting(&key, serde_json::json!(button));
-            }
-            if cancel || captured.is_some() {
-                self.panel_data.controller_capture_armed = false;
-                self.panel_data.panel = Some(gameui::Panel::Controller { port, capturing: None });
-            }
+            self.handle_controller_capture(sched, capture);
             actions.clear();
         }
         if let Some(action) = actions.first() {
@@ -794,12 +764,7 @@ impl Host {
     }
 
     fn handle_controller_capture(&mut self, sched: &Scheduler, capture: gameui::CaptureTarget) {
-        let port = match capture {
-            gameui::CaptureTarget::KeyButton(port, _)
-            | gameui::CaptureTarget::KeyAxis(port, _)
-            | gameui::CaptureTarget::PadButton(port, _)
-            | gameui::CaptureTarget::PadAxis(port, _) => port,
-        };
+        let port = capture.port();
         if sched.held_keys.contains(&PhysicalKey::Escape) {
             self.panel_data.controller_capture = None;
             self.panel_data.controller_capture_armed = false;
@@ -817,7 +782,28 @@ impl Host {
             .copied()
             .collect();
         let mut success = None;
+        let keyboard = self.input_mapper.keyboard_active(port);
         match capture {
+            gameui::CaptureTarget::Action(port, index) if keyboard => {
+                if let Some(scancode) = new_keys
+                    .iter()
+                    .map(|key| input_map::scancode_from_physical(*key))
+                    .find(|scancode| *scancode > 0)
+                    && let Some(key) = preferences::binding_key(port, index)
+                {
+                    self.apply_setting(&key, serde_json::json!(scancode));
+                    success = Some(true);
+                }
+            }
+            gameui::CaptureTarget::Action(port, index) => {
+                if let Some(pressed) = self.assigned_pad(sched, port).and_then(|pad| {
+                    pad.pressed.difference(&self.prev_pad).copied().map(binding_button).min()
+                }) && let Some(key) = preferences::binding_key(port, index)
+                {
+                    self.apply_setting(&key, serde_json::json!(pressed));
+                    success = Some(true);
+                }
+            }
             gameui::CaptureTarget::KeyButton(port, button) => {
                 if let Some(scancode) = new_keys
                     .iter()
@@ -837,7 +823,7 @@ impl Host {
                 }
             }
             gameui::CaptureTarget::PadButton(port, button) => {
-                if let Some(pad) = self.assigned_pad(sched, port).or_else(|| sched.gamepads.first()) {
+                if let Some(pad) = self.assigned_pad(sched, port) {
                     if let Some(pressed) = pad
                         .pressed
                         .difference(&self.prev_pad)
@@ -851,7 +837,7 @@ impl Host {
                 }
             }
             gameui::CaptureTarget::PadAxis(port, axis) => {
-                if let Some(pad) = self.assigned_pad(sched, port).or_else(|| sched.gamepads.first()) {
+                if let Some(pad) = self.assigned_pad(sched, port) {
                     if let Some(pressed) = pad
                         .pressed
                         .difference(&self.prev_pad)
@@ -1093,8 +1079,7 @@ impl Host {
             A::Confirmed(C::ClearAchievements) => "Clear",
             _ => "Confirm",
         };
-        self.panel_data.save_import = None;
-        self.panel_data.modal = Some(gameui::Modal {
+        self.panel_data.show_modal(gameui::Modal {
             title: title.to_string(),
             body: body.to_string(),
             actions: vec![
@@ -1265,15 +1250,17 @@ impl Host {
             A::ChooseOption => self.panel_data.choose_option(),
             A::EditNumber(key, current, min, max, percent) => {
                 let text = current.to_string();
-                let mut field = self.panel_data.number_text.borrow_mut();
-                field.apply_controlled_value(&text);
-                field.selection = 0..text.len();
-                self.panel_data.number = Some((key, min, max, percent));
-                self.panel_data.modal = Some(gameui::Modal {
+                {
+                    let mut field = self.panel_data.number_text.borrow_mut();
+                    field.apply_controlled_value(&text);
+                    field.selection = 0..text.len();
+                }
+                self.panel_data.show_modal(gameui::Modal {
                     title: gameui::setting_name(key).into(),
                     body: format!("{min} – {max}"),
                     actions: vec![("OK".into(), A::SaveNumber), ("Cancel".into(), A::ModalClose)],
                 });
+                self.panel_data.number = Some((key, min, max, percent));
             }
             A::SaveNumber => {
                 if let Some((key, min, max, percent)) = self.panel_data.number {
@@ -1285,8 +1272,7 @@ impl Host {
                         return;
                     };
                     let value = value.clamp(min, max);
-                    self.panel_data.number = None;
-                    self.panel_data.modal = None;
+                    self.panel_data.hide_modal();
                     self.apply_setting(key, if percent { serde_json::json!(value as f64 / 100.) } else { value.into() });
                 }
             }
@@ -1344,7 +1330,7 @@ impl Host {
             }
             A::EndEditing => self.end_editing(),
             A::DiscPick => {
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 self.start_disc_pick();
             }
             A::EditTouchLayout => self.begin_touch_editor(),
@@ -1374,7 +1360,7 @@ impl Host {
                     .any(|(_, action)| matches!(action, A::Confirmed(active) if *active == command))) {
                     return;
                 }
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 match command {
                     C::ResetGame { .. } | C::ResetRun => {
                         if let C::ResetGame { prelaunch } = command {
@@ -1471,16 +1457,6 @@ impl Host {
                 self.panel_data.panel = None;
                 self.panel_data.menu_open = false;
             }
-            A::BindCaptureStart(action_idx) => {
-                if let Some(gameui::Panel::Controller { port, .. }) = self.panel_data.panel {
-                    self.panel_data.controller_capture = None;
-                    self.panel_data.controller_capture_armed = false;
-                    self.panel_data.panel = Some(gameui::Panel::Controller {
-                        port,
-                        capturing: Some(action_idx),
-                    });
-                }
-            }
             A::BindClearPort(port) => {
                 self.apply_changes(preferences::clear_port(port));
             }
@@ -1490,11 +1466,6 @@ impl Host {
                     self.apply_changes(preferences::clear_port(port));
                     self.panel_data.controller_capture = None;
                     self.panel_data.controller_capture_armed = false;
-                    if let Some(gameui::Panel::Controller { capturing, .. }) =
-                        self.panel_data.panel.as_mut()
-                    {
-                        *capturing = None;
-                    }
                 } else {
                     self.notice("Controller Settings", "Could not save controller settings.");
                 }
@@ -1571,22 +1542,20 @@ impl Host {
             }
             A::MenuBarToggle => self.act(ui::Action::Menu),
             A::Preset(classic) => {
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 if self.apply_changes(preferences::preset(classic)) {
                     self.play();
                 }
             }
             A::ConfirmMismatch => {
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 if let Some(image) = self.launcher.pending.take() {
                     self.accept_image(image, false);
                 }
             }
             A::ModalClose => {
                 if self.panel_data.modal.as_ref().is_some_and(gameui::Modal::is_preset) { return; }
-                self.panel_data.number = None;
-                self.panel_data.modal = None;
-                self.panel_data.save_import = None;
+                self.panel_data.hide_modal();
                 if self.launcher.pending.is_some() {
                     self.cancel_verification();
                 }
@@ -1703,7 +1672,9 @@ impl Host {
                     }
                     self.ui_state.focus.set(next);
                 }
-                Confirm => self.ui_state.activation.set(Some(ui::LAUNCHER_ACTIONS[focus])),
+                Confirm => {
+                    self.ui_state.activate_launcher(focus);
+                }
                 _ => {}
             }
         }
@@ -1719,7 +1690,6 @@ impl Host {
         self.panel_data.controller_capture = None;
         self.panel_data.controller_capture_armed = false;
         match &mut self.panel_data.panel {
-            Some(Controller { capturing, .. }) if capturing.is_some() => *capturing = None,
             Some(EditorDev { picking, .. }) if picking.is_some() => *picking = None,
             Some(Saves { backups_open, .. }) if *backups_open => *backups_open = false,
             Some(Mods { online: true, .. }) if self.panel_data.catalog.detail.is_some() || self.panel_data.catalog.detail_loading => {

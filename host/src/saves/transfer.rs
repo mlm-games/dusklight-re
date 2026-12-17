@@ -212,7 +212,7 @@ impl Host {
                     ((if import.changing_version { "Import Anyway" } else { "Import" }).into(), PanelAction::Save(Action::Import)),
                     ("Cancel".into(), PanelAction::ModalClose),
                 ];
-                self.panel_data.modal = Some(Modal { title: "Import Save".into(), body: import.prompt.clone(), actions });
+                self.panel_data.show_modal(Modal { title: "Import Save".into(), body: import.prompt.clone(), actions });
                 self.panel_data.save_import = Some(import);
             }
             Err(err) => self.notice("Import Failed", format!("{err:#}")),
@@ -262,12 +262,12 @@ impl Host {
                 self.confirm_modal(title, body, PanelAction::Save(Confirm(mutation)));
             }
             Confirm(mutation) => {
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 return open()?.modify(mutation).map(Some);
             }
             ExportCard => return self.handle_save(Write(String::new(), Format::Card)),
             Export(name) => {
-                self.panel_data.modal = Some(Modal {
+                self.panel_data.show_modal(Modal {
                     title: "Export Save".into(),
                     body: "Choose an export format.".into(),
                     actions: vec![
@@ -278,7 +278,7 @@ impl Host {
                 });
             }
             Write(name, format) => {
-                self.panel_data.modal = None;
+                self.panel_data.hide_modal();
                 if self.save_export_rx.is_none() {
                     let (filename, data) = open()?.export(&name, format)?;
                     let (tx, rx) = std::sync::mpsc::channel();

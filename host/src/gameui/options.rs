@@ -132,7 +132,7 @@ fn control_for(data: &PanelData, row: &Row) -> Control {
             "savemanager" => ("›".into(), Panel::Saves { save_name: String::new(), backups_open: false }.into()),
             "fullscreen" => (String::new(), A::ToggleFullscreen),
             "restorewin" => (String::new(), A::RestoreWindowSize),
-            "controller" => ("›".into(), Panel::Controller { port: 0, capturing: None }.into()),
+            "controller" => ("›".into(), Panel::Controller { port: 0 }.into()),
             "touchlayout" => ("›".into(), A::EditTouchLayout),
             "opendata" => (String::new(), A::OpenDataFolder),
             "restarttomenu" => (String::new(), A::RestartToMenu),
@@ -219,7 +219,7 @@ fn visible(data: &PanelData, row: &Row) -> bool {
 fn disabled(data: &PanelData, row: &Row) -> bool {
     is_disabled(data, row.disabled) || match row.key {
         "game.language" => data.languages.len() <= 1,
-        "game.touchTargeting" | "touchLayout" => !truthy(data, "game.enableTouchControls"),
+
         "game.pauseOnFocusLost" => data.speedrun,
         _ => false,
     }

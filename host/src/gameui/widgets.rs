@@ -90,6 +90,7 @@ pub(super) struct Navigation {
     opened: Option<Instant>,
     modal_opened: Option<Instant>,
     modal: Option<String>,
+    modal_epoch: u64,
     modal_list: Rc<List>,
     modal_actions: RefCell<Vec<Option<PanelAction>>>,
     closing: Option<Instant>,
@@ -136,8 +137,11 @@ impl PanelData {
             nav.page.in_right.set(false);
             nav.strip.reveal.set(true);
         }
-        if nav.modal.as_deref() != self.modal.as_ref().map(|m| m.title.as_str()) {
+        if nav.modal.as_deref() != self.modal.as_ref().map(|m| m.title.as_str())
+            || nav.modal_epoch != self.modal_epoch
+        {
             nav.modal = self.modal.as_ref().map(|m| m.title.clone());
+            nav.modal_epoch = self.modal_epoch;
             nav.modal_opened = Some(now);
             nav.modal_list = Rc::default();
             if let Some(modal) = &self.modal {
@@ -624,7 +628,7 @@ pub(super) fn dialog(data: &PanelData, modal: &Modal) -> View {
             items.push(Column(Modifier::new().gap(6.dp())).child(import.choices().enumerate().map(|(index, (name, on))| {
                 modal_option(data, format!("{} {name}", if on { "☑" } else { "☐" }),
                     crate::saves::Action::Toggle(index))
-            }).collect()));
+            }).collect::<Vec<_>>()));
         }
         if !import.versions.is_empty() {
             items.push(Text(format!("Included mod data: {}", import.versions.join(", ")))

@@ -41,8 +41,8 @@ repose-text = "0.39.60"
 repose-ui = "0.39.60"
 repose-navigation = "0.39.60"
 wgpu = "31"
-recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "2647b7d3788dcfffcd28856f1012611114f58eb1", optional = true }
-console-input = { git = "https://github.com/mlm-games/console-input", rev = "fbc0fbf3c6db21afec844aa53d6b4ac71962e097" }
+recko-gxapi = { git = "https://github.com/mlm-games/recko", rev = "75175a080aaa0f34c9d41f527e747410b22c6c27", optional = true }
+console-input = { git = "https://github.com/mlm-games/console-input", rev = "8b9dea3f1671ab369d47d5c46c339101ca3fba4f" }
 console-save-systems = { git = "https://github.com/mlm-games/console-save-systems", rev = "f8b41e523df548c4af59f5ddfe4277b751e2b45c" }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
