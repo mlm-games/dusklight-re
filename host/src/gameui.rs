@@ -16,7 +16,7 @@ use widgets::*;
 use options::{settings_view, tuner_view};
 pub use options::language;
 
-pub use console_ui::theme::{ACCENT, BLACK, MUTED, TEXT, WHITE};
+pub use console_ui::theme::{ACCENT, MUTED, TEXT, WHITE};
 use console_ui::theme::{BORDER, POPUP_BG, ROW_BG, ROW_HOVER, ROW_PRESSED};
 
 #[derive(Clone, Debug)]

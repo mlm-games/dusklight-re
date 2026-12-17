@@ -727,7 +727,11 @@ impl Mapper {
     pub fn rumble(&mut self, port: usize, low: u16, high: u16, duration: u32) {
         let device = self.device_for_port(port);
         if duration == u32::MAX && low | high != 0 {
-            let pulse = crate::game_api::preferred_frame_rate().round().clamp(1., 120.) as u32 + 30;
+            #[cfg(feature = "real-core")]
+            let fps = crate::game_api::preferred_frame_rate();
+            #[cfg(not(feature = "real-core"))]
+            let fps = 60.0f32;
+            let pulse = fps.round().clamp(1., 120.) as u32 + 30;
             self.pulse_ms = pulse;
             let amplitude = low.max(high) as f32 / 65535.;
             let pulsing = self.continuous_rumble
