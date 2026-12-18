@@ -251,6 +251,41 @@ fn dump_shot_if_due(width: u32, height: u32, rgba: &[u8]) {
 }
 
 extern "C" fn frame_callback() {
+    {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        if *ENABLED.get_or_init(|| std::env::var_os("DUSK_FRAME_STATS").is_some()) {
+            static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+            static LAST_US: AtomicU64 = AtomicU64::new(0);
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            static TIMES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+            let epoch = *EPOCH.get_or_init(std::time::Instant::now);
+            let now_us = epoch.elapsed().as_micros() as u64;
+            let last = LAST_US.swap(now_us, Ordering::Relaxed);
+            let frame = COUNT.fetch_add(1, Ordering::Relaxed);
+            if last != 0 {
+                let mut times = TIMES.lock().unwrap();
+                times.push((now_us - last).min(u32::MAX as u64) as u32);
+                if times.len() == 600 {
+                    let mut sorted = times.clone();
+                    sorted.sort_unstable();
+                    let pct = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize] as f64 / 1000.0;
+                    let worst = sorted[sorted.len() - 6..].iter().map(|&v| v as f64).sum::<f64>() / 6.0;
+                    log::info!(
+                        "host: frame stats {}-{} p50 {:.2}ms p95 {:.2}ms p99 {:.2}ms 1%low {:.0}fps",
+                        frame - 599,
+                        frame,
+                        pct(0.50),
+                        pct(0.95),
+                        pct(0.99),
+                        1000.0 / worst
+                    );
+                    times.clear();
+                }
+            }
+        }
+    }
     crate::overlay::game_frame();
     repose_core::request_frame_globally();
     repose_platform::wake_event_loop();
