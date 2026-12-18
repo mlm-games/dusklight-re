@@ -1,3 +1,4 @@
+pub mod controller;
 pub mod overlay;
 pub mod theme;
 pub mod touch_menu;
@@ -6,3 +7,4 @@ pub mod panel;
 pub mod touch;
 pub mod settings;
 pub mod transfer;
+pub mod controller_ui;
