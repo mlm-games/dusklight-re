@@ -615,8 +615,10 @@ impl TouchLayoutEntry {
 
 impl EditorState {
     pub fn cancel_drag(&mut self) {
-        if let Some(drag) = self.drag.take() {
-            self.entries[drag.index].apply_props(drag.start_props);
+        if let Some(drag) = self.drag.take()
+            && let Some(entry) = self.entries.get_mut(drag.index)
+        {
+            entry.apply_props(drag.start_props);
         }
     }
 
@@ -650,8 +652,9 @@ impl EditorState {
             return;
         }
         drag.dragging |= Vec2::from(point).distance_squared(drag.start_pointer.into()) > 36.;
-        if drag.dragging {
-            let entry = &mut self.entries[drag.index];
+        if drag.dragging
+            && let Some(entry) = self.entries.get_mut(drag.index)
+        {
             let (rect, props) = rect_for_edit(drag.handle, drag.start_visual, &drag.start_props, point,
                 drag.start_pointer, entry.id_str(), w, h);
             let rect = clamp_visual_rect(entry.id_str(), rect, w, h);

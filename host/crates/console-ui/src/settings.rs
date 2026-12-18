@@ -87,6 +87,7 @@ pub fn settings_view<H: SettingsHost>(data: &H, tab_index: usize) -> View {
         .map(|tab| (data.tab(tab).name, data.tab_action(tab)))
         .collect();
     let strip = tab_strip(data, index - first, tabs);
+    data.navigation().clamp_selection();
     let mut left = vec![];
     let mut available = vec![];
     for section in data.tab(index).sections {

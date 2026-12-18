@@ -289,7 +289,7 @@ pub fn controller_view<H: ControllerHost>(data: &H, port: usize) -> View {
                     let is_capturing = data.controller_capture() == Some(CaptureTarget::Action(port, action_idx));
                     let label = if is_capturing {
                         if keyboard { "Press a key…".to_string() } else { "Press a button…".to_string() }
-                    } else if value == -1 {
+                    } else if value < 0 {
                         "Unbound".to_string()
                     } else if keyboard {
                         console_input::bindings::key_name(value as i32).to_string()
