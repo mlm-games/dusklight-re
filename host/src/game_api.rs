@@ -131,10 +131,9 @@ mod imp {
 
     pub fn invalidate_save(name: &str) {
         unsafe extern "C" {
-            #[link_name = "_ZN4dusk4mods3svc15invalidate_saveENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-            fn invalidate_save(name: LibcppStringView);
+            fn dusk_host_invalidate_save(name: *const c_char, len: usize);
         }
-        unsafe { invalidate_save(LibcppStringView::new(name)) };
+        unsafe { dusk_host_invalidate_save(name.as_ptr().cast(), name.len()) };
     }
 
     fn master_volume_to_linear(v: f32) -> f32 {
@@ -315,22 +314,17 @@ mod imp {
     unsafe extern "C" {
         #[link_name = "_ZN4dusk4mods9ModLoader8instanceEv"]
         fn modloader_instance() -> *mut u8;
-        #[link_name = "_ZN4dusk4mods9ModLoader14request_enableENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-        fn modloader_request_enable(this: *mut u8, id: LibcppStringView);
-        #[link_name = "_ZN4dusk4mods9ModLoader15request_disableENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-        fn modloader_request_disable(this: *mut u8, id: LibcppStringView);
-        #[link_name = "_ZN4dusk4mods9ModLoader18request_reactivateENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-        fn modloader_request_reactivate(this: *mut u8, id: LibcppStringView) -> SharedPtrRet;
-        #[link_name = "_ZN4dusk4mods9ModLoader17request_uninstallENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-        fn modloader_request_uninstall(this: *mut u8, id: LibcppStringView) -> SharedPtrRet;
-        #[link_name = "_ZN4dusk4mods9ModLoader14request_reloadENSt6__ndk117basic_string_viewIcNS2_11char_traitsIcEEEE"]
-        fn modloader_request_reload(this: *mut u8, id: LibcppStringView) -> SharedPtrRet;
-        #[link_name = "_ZN4dusk4mods9ModLoader15request_installENSt6__ndk14__fs10filesystem4pathENS2_8optionalINS0_18UpdatePreconditionEEE"]
-        fn modloader_request_install(this: *mut u8, path: *mut LibcppString, update: *mut OptionalUpdate) -> SharedPtrRet;
+        fn dusk_host_mod_request_enable(loader: *mut u8, id: *const c_char, len: usize);
+        fn dusk_host_mod_request_disable(loader: *mut u8, id: *const c_char, len: usize);
+        fn dusk_host_mod_request_reactivate(loader: *mut u8, id: *const c_char, len: usize) -> *mut c_void;
+        fn dusk_host_mod_request_uninstall(loader: *mut u8, id: *const c_char, len: usize) -> *mut c_void;
+        fn dusk_host_mod_request_reload(loader: *mut u8, id: *const c_char, len: usize) -> *mut c_void;
+        fn dusk_host_mod_request_install(loader: *mut u8, path: *const c_char, len: usize) -> *mut c_void;
+        fn dusk_host_shared_release(handle: *mut c_void);
+        fn dusk_host_mod_operation_state(handle: *mut c_void) -> i32;
+        fn dusk_host_mod_operation_message(handle: *mut c_void, len: *mut usize) -> *const c_char;
         #[link_name = "_ZNK4dusk4mods9ModLoader13can_uninstallERKNS0_9LoadedModE"]
         fn modloader_can_uninstall(this: *const u8, loaded: *const u8) -> bool;
-        #[link_name = "_ZN4dusk10runCommandENSt6__ndk117basic_string_viewIcNS0_11char_traitsIcEEEERNS_12CommandStateERKNS0_8functionIFvNS0_12basic_stringIcS3_NS0_9allocatorIcEEEEEEE"]
-        fn run_command(cmd: LibcppStringView, state: *mut u8, output: *const u8);
         fn dusk_host_log_copy_since(since: u64, first: *mut u64, next: *mut u64) -> usize;
         fn dusk_host_log_lines() -> *const DuskLogLine;
         fn dusk_host_log_ids() -> usize;
@@ -456,113 +450,147 @@ mod imp {
         }))
     }
 
-    pub fn request_mod(action: &crate::mods::Command) -> anyhow::Result<Option<SharedPtrRet>> {
+    pub struct ModOperation(usize);
+
+    impl ModOperation {
+        fn new(handle: *mut c_void) -> Self {
+            Self(handle as usize)
+        }
+
+        fn handle(&self) -> *mut c_void {
+            self.0 as *mut c_void
+        }
+
+        pub fn result(&self) -> Option<anyhow::Result<()>> {
+            match unsafe { dusk_host_mod_operation_state(self.handle()) } {
+                -1 => Some(Err(anyhow::anyhow!("The mod loader rejected the request."))),
+                0 => None,
+                1 => Some(Ok(())),
+                _ => {
+                    let mut len = 0usize;
+                    let message = unsafe { dusk_host_mod_operation_message(self.handle(), &mut len) };
+                    let text = if message.is_null() || len > 1 << 26 {
+                        String::new()
+                    } else {
+                        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(message.cast::<u8>(), len) })
+                            .into_owned()
+                    };
+                    Some(Err(anyhow::Error::msg(text)))
+                }
+            }
+        }
+    }
+
+    impl Drop for ModOperation {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe { dusk_host_shared_release(self.handle()) };
+            }
+        }
+    }
+
+    pub fn request_mod(action: &crate::mods::Command) -> anyhow::Result<Option<ModOperation>> {
         use crate::mods::Command;
         let loader = loader_ptr();
         anyhow::ensure!(!loader.is_null(), "The mod loader is unavailable.");
+        let id_of = |id: &str| (id.as_ptr().cast::<c_char>(), id.len());
         Ok(unsafe {
             match action {
                 Command::Enable(id, enabled) => {
+                    let (ptr, len) = id_of(id);
                     if *enabled && loaded_mods().iter().any(|m| &m.id == id && (m.load_failed || m.suspended)) {
-                        return Ok(Some(modloader_request_reactivate(loader, LibcppStringView::new(id))));
+                        return Ok(Some(ModOperation::new(dusk_host_mod_request_reactivate(loader, ptr, len))));
                     }
                     if *enabled {
-                        modloader_request_enable(loader, LibcppStringView::new(id));
+                        dusk_host_mod_request_enable(loader, ptr, len);
                     } else {
-                        modloader_request_disable(loader, LibcppStringView::new(id));
+                        dusk_host_mod_request_disable(loader, ptr, len);
                     }
                     None
                 }
-                Command::Reload(id) => Some(modloader_request_reload(loader, LibcppStringView::new(id))),
-                Command::Remove(id) => Some(modloader_request_uninstall(loader, LibcppStringView::new(id))),
+                Command::Reload(id) => {
+                    let (ptr, len) = id_of(id);
+                    Some(ModOperation::new(dusk_host_mod_request_reload(loader, ptr, len)))
+                }
+                Command::Remove(id) => {
+                    let (ptr, len) = id_of(id);
+                    Some(ModOperation::new(dusk_host_mod_request_uninstall(loader, ptr, len)))
+                }
                 Command::Install(_, file) => {
-                    let mut path = LibcppString::new(&file.path().to_string_lossy());
-                    let mut update = OptionalUpdate::default();
-                    Some(modloader_request_install(loader, &mut path, &mut update))
+                    let path = file.path().to_string_lossy().into_owned();
+                    Some(ModOperation::new(dusk_host_mod_request_install(
+                        loader,
+                        path.as_ptr().cast(),
+                        path.len(),
+                    )))
                 }
             }
         })
     }
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct OptionalUpdate {
-        payload: [u64; 20],
-        engaged: bool,
-    }
-
-    const _: () = assert!(size_of::<OptionalUpdate>() == 168);
-
-    impl SharedPtrRet {
-        pub fn result(&self) -> Option<anyhow::Result<()>> {
-            let ptr = self.object as *const u8;
-            if ptr.is_null() { return Some(Err(anyhow::anyhow!("The mod loader rejected the request."))); }
-            match unsafe { *ptr } {
-                0 => None,
-                1 => Some(Ok(())),
-                _ => Some(Err(anyhow::Error::msg(unsafe { LibcppString::read_at(ptr.add(8)) }))),
-            }
-        }
-    }
-
-    #[repr(C)]
-    struct ConsoleStateMirror {
-        history: NativeVec<LibcppString>,
-        found_proc_id: u32,
-        _pad0: u32,
-        last_warp_stage: LibcppString,
-        echo_enabled: bool,
-    }
-    static CONSOLE_STATE: std::sync::LazyLock<Mutex<ConsoleStateMirror>> = std::sync::LazyLock::new(||
-        Mutex::new(ConsoleStateMirror {
-            history: NativeVec::default(),
-            found_proc_id: 0,
-            _pad0: 0,
-            last_warp_stage: LibcppString::new(""),
-            echo_enabled: true,
-        }));
+    static CONSOLE_STATE: std::sync::LazyLock<Mutex<usize>> = std::sync::LazyLock::new(|| Mutex::new(0));
 
     thread_local! {
         static OUTPUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    extern "C" fn console_line(arg: &LibcppString) {
-        OUTPUT.with_borrow_mut(|lines| lines.push(arg.text()));
+    extern "C" fn console_line(_ctx: *mut c_void, line: *const c_char, len: usize) {
+        let text = if line.is_null() || len > 1 << 26 {
+            String::new()
+        } else {
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(line.cast::<u8>(), len) }).into_owned()
+        };
+        OUTPUT.with_borrow_mut(|lines| lines.push(text));
     }
 
-    #[repr(C, align(16))]
-    struct CommandOutput {
-        table: *const usize,
-        callback: extern "C" fn(&LibcppString),
-        padding: usize,
-        target: *const CommandOutput,
+    unsafe extern "C" {
+        fn dusk_host_command_state_new() -> *mut c_void;
+        fn dusk_host_command_history_size(state: *mut c_void) -> usize;
+        fn dusk_host_command_history_at(state: *mut c_void, index: usize, len: *mut usize) -> *const c_char;
+        fn dusk_host_run_command(
+            cmd: *const c_char,
+            len: usize,
+            state: *mut c_void,
+            output: extern "C" fn(*mut c_void, *const c_char, usize),
+            ctx: *mut c_void,
+        );
     }
 
     pub fn console_exec(cmd: &str) -> Vec<String> {
-        unsafe extern "C" {
-            #[link_name = "_ZTVNSt6__ndk110__function6__funcIPFvNS_12basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEEENS5_IS9_EES8_EE"]
-            static FUNCTION_TABLE: [usize; 11];
-        }
         let mut state = CONSOLE_STATE.lock().unwrap();
-        let mut output = CommandOutput {
-            table: std::ptr::addr_of!(FUNCTION_TABLE).cast::<usize>().wrapping_add(2),
-            callback: console_line,
-            padding: 0,
-            target: std::ptr::null(),
-        };
-        output.target = &output;
+        if *state == 0 {
+            *state = unsafe { dusk_host_command_state_new() } as usize;
+        }
         unsafe {
-            run_command(
-                LibcppStringView::new(cmd),
-                std::ptr::from_mut(&mut *state).cast(),
-                std::ptr::from_ref(&output).cast(),
+            dusk_host_run_command(
+                cmd.as_ptr().cast(),
+                cmd.len(),
+                *state as *mut c_void,
+                console_line,
+                std::ptr::null_mut(),
             );
         }
         OUTPUT.take()
     }
 
     pub fn console_history() -> Vec<String> {
-        CONSOLE_STATE.lock().unwrap().history.as_slice().iter().map(LibcppString::text).collect()
+        let state = *CONSOLE_STATE.lock().unwrap();
+        if state == 0 {
+            return Vec::new();
+        }
+        let state = state as *mut c_void;
+        let count = unsafe { dusk_host_command_history_size(state) };
+        (0..count)
+            .map(|index| {
+                let mut len = 0usize;
+                let ptr = unsafe { dusk_host_command_history_at(state, index, &mut len) };
+                if ptr.is_null() || len > 1 << 26 {
+                    String::new()
+                } else {
+                    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }).into_owned()
+                }
+            })
+            .collect()
     }
 
     #[repr(C)]

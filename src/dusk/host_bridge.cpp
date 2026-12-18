@@ -4,12 +4,18 @@
 // directly. These shims keep the ABI knowledge on the C++ side so the same
 // Rust code works with libc++ (Android) and libstdc++ (desktop).
 
+#include "dusk/commands.hpp"
+#include "dusk/mod_loader.hpp"
 #include "dusk/mods/log_buffer.hpp"
+#include "dusk/mods/svc/save.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <new>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern "C" {
@@ -99,6 +105,96 @@ const char* dusk_host_log_id(std::size_t index, std::size_t* len) {
 
 void dusk_host_log_clear() {
   dusk::mods::log::clear();
+}
+
+void dusk_host_mod_request_enable(void* loader, const char* id, std::size_t len) {
+  static_cast<dusk::mods::ModLoader*>(loader)->request_enable(std::string_view(id, len));
+}
+
+void dusk_host_mod_request_disable(void* loader, const char* id, std::size_t len) {
+  static_cast<dusk::mods::ModLoader*>(loader)->request_disable(std::string_view(id, len));
+}
+
+void* dusk_host_mod_request_reload(void* loader, const char* id, std::size_t len) {
+  return new dusk::mods::ModOperationHandle(
+      static_cast<dusk::mods::ModLoader*>(loader)->request_reload(std::string_view(id, len)));
+}
+
+void* dusk_host_mod_request_uninstall(void* loader, const char* id, std::size_t len) {
+  return new dusk::mods::ModOperationHandle(
+      static_cast<dusk::mods::ModLoader*>(loader)->request_uninstall(std::string_view(id, len)));
+}
+
+void* dusk_host_mod_request_reactivate(void* loader, const char* id, std::size_t len) {
+  return new dusk::mods::ModOperationHandle(
+      static_cast<dusk::mods::ModLoader*>(loader)->request_reactivate(std::string_view(id, len)));
+}
+
+void* dusk_host_mod_request_install(void* loader, const char* path, std::size_t len) {
+  return new dusk::mods::ModOperationHandle(static_cast<dusk::mods::ModLoader*>(loader)->request_install(
+      std::filesystem::path(std::string(path, len)), std::nullopt));
+}
+
+void dusk_host_shared_release(void* handle) {
+  delete static_cast<dusk::mods::ModOperationHandle*>(handle);
+}
+
+int32_t dusk_host_mod_operation_state(void* handle) {
+  if (handle == nullptr) {
+    return -1;
+  }
+  const auto& operation = *static_cast<dusk::mods::ModOperationHandle*>(handle);
+  if (!operation) {
+    return -1;
+  }
+  return static_cast<int32_t>(operation->state);
+}
+
+const char* dusk_host_mod_operation_message(void* handle, std::size_t* len) {
+  *len = 0;
+  if (handle == nullptr) {
+    return nullptr;
+  }
+  const auto& operation = *static_cast<dusk::mods::ModOperationHandle*>(handle);
+  if (!operation) {
+    return nullptr;
+  }
+  *len = operation->message.size();
+  return operation->message.data();
+}
+
+void dusk_host_invalidate_save(const char* name, std::size_t len) {
+  dusk::mods::svc::invalidate_save(std::string_view(name, len));
+}
+
+void* dusk_host_command_state_new() {
+  return new dusk::CommandState();
+}
+
+void dusk_host_command_state_free(void* state) {
+  delete static_cast<dusk::CommandState*>(state);
+}
+
+std::size_t dusk_host_command_history_size(void* state) {
+  return static_cast<dusk::CommandState*>(state)->history.size();
+}
+
+const char* dusk_host_command_history_at(void* state, std::size_t index, std::size_t* len) {
+  const auto& entry = static_cast<dusk::CommandState*>(state)->history[index];
+  *len = entry.size();
+  return entry.data();
+}
+
+void dusk_host_run_command(
+    const char* cmd,
+    std::size_t len,
+    void* state,
+    void (*output)(void* ctx, const char* line, std::size_t line_len),
+    void* ctx) {
+  dusk::runCommand(
+      std::string_view(cmd, len),
+      *static_cast<dusk::CommandState*>(state),
+      dusk::CommandOutput([output, ctx](std::string line) { output(ctx, line.data(), line.size()); }));
 }
 
 } // extern "C"

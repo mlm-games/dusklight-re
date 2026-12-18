@@ -169,7 +169,7 @@ fn apply(dir: &Path, command: Command, config: &Value) -> Result<Vec<PathBuf>> {
 #[derive(Default)]
 struct GameRequests {
     pending: std::collections::VecDeque<Command>,
-    running: Option<(Command, Option<crate::ffi_mirror::SharedPtrRet>)>,
+    running: Option<(Command, Option<crate::game_api::ModOperation>)>,
     done: Vec<(Command, Result<()>)>,
     snapshot: Option<Value>,
     last_refresh: Option<std::time::Instant>,

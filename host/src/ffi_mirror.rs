@@ -7,8 +7,6 @@ unsafe extern "C" {
     fn dusk_host_string_destroy(storage: *mut c_void);
     fn dusk_host_string_data(storage: *const c_void) -> *const u8;
     fn dusk_host_string_size(storage: *const c_void) -> usize;
-    #[link_name = "_ZNSt6__ndk119__shared_weak_count16__release_sharedEv"]
-    fn release_shared(this: usize);
 }
 
 /// Storage for a C++ `std::string`. Sized for any standard library's
@@ -89,19 +87,6 @@ impl<T> Drop for NativeVec<T> {
                 dusk_host_operator_delete(self.begin as *mut c_void);
             }
         }
-    }
-}
-
-#[repr(C)]
-pub struct SharedPtrRet {
-    pub object: usize,
-    owner: usize,
-    indirect_return: MaybeUninit<usize>,
-}
-
-impl Drop for SharedPtrRet {
-    fn drop(&mut self) {
-        if self.owner != 0 { unsafe { release_shared(self.owner) }; }
     }
 }
 
