@@ -239,40 +239,7 @@ impl PanelData {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Disabled {
-    None,
-    Speedrun,
-    NotSpeedrun,
-    Mobile,
-    TouchOff,
-    FreeCameraOff,
-    GyroOff,
-    RollgoalOff,
-    MouseAimOff,
-    MouseCameraOff,
-    MouseBothOff,
-    MinimalHudOn,
-    InterpNotCapped,
-    InputViewerOff,
-    LiveSplit,
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Bool,
-    Int { min: i64, max: i64, step: i64 },
-    Percent { min: i64, max: i64, step: i64 },
-    Enum(&'static [&'static str]),
-    Special(&'static str),
-}
-
-struct Row {
-    key: &'static str,
-    label: &'static str,
-    kind: Kind,
-    disabled: Disabled,
-}
+use console_ui::settings::{Disabled, Kind, Row, Section, Tab};
 
 const fn b(key: &'static str, label: &'static str) -> Row {
     Row { key, label, kind: Kind::Bool, disabled: Disabled::None }
@@ -307,16 +274,6 @@ const TARGET_LABELS: &[&str] = &["Hybrid", "Hold", "Switch"];
 const MENU_SCALING_LABELS: &[&str] = &["GameCube", "Wii", "Dusklight"];
 const GREATSPIN_LABELS: &[&str] = &["Off", "After Learning Skill", "Always"];
 const ARMOR_LABELS: &[&str] = &["Normal", "On Damage", "Double Defense", "Invincible", "Cosmetic"];
-
-struct Section {
-    title: &'static str,
-    rows: &'static [Row],
-}
-
-struct Tab {
-    name: &'static str,
-    sections: &'static [Section],
-}
 
 const PRELAUNCH_TAB: Tab = Tab {
     name: "Prelaunch",

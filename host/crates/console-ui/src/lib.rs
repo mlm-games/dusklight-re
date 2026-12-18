@@ -4,3 +4,4 @@ pub mod touch_menu;
 pub mod widgets;
 pub mod panel;
 pub mod touch;
+pub mod settings;

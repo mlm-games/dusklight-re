@@ -1,4 +1,5 @@
 use super::*;
+use console_ui::settings::{Choice, Control, SettingsHost};
 use crate::preferences::{self, DEFAULTS};
 use std::sync::LazyLock;
 
@@ -21,13 +22,7 @@ fn tunable(key: &str) -> bool {
         "game.depthOfFieldMode" | "game.enableTextureReplacements")
 }
 
-struct Choice {
-    label: &'static str,
-    active: bool,
-    action: PanelAction,
-}
-
-fn choice_list(data: &PanelData, row: &Row) -> Vec<Choice> {
+fn build_choice_list(data: &PanelData, row: &Row) -> Vec<Choice<PanelAction>> {
     let key = row.key;
     let current = setting_get(data, key).unwrap_or(&Value::Null);
     let choice = |label, value: Value| Choice {
@@ -61,14 +56,7 @@ fn numeric_action(key: &str, value: i64, percent: bool) -> PanelAction {
     PanelAction::SetSetting(key.into(), if percent { json!(value as f64 / 100.) } else { json!(value) })
 }
 
-struct Control {
-    label: String,
-    press: PanelAction,
-    adjust: Option<[PanelAction; 2]>,
-    modified: bool,
-}
-
-fn control_for(data: &PanelData, row: &Row) -> Control {
+fn build_control(data: &PanelData, row: &Row) -> Control<PanelAction> {
     use PanelAction as A;
     let key = row.key;
     let value = setting_get(data, key).unwrap_or(&Value::Null);
@@ -100,7 +88,7 @@ fn control_for(data: &PanelData, row: &Row) -> Control {
             (label, A::EditNumber(key, n, min, max, percent))
         }
         Kind::Bool | Kind::Enum(_) | Kind::Special("fpsoverlay") => {
-            let choices = choice_list(data, row);
+            let choices = build_choice_list(data, row);
             let index = choices.iter().position(|opt| opt.active);
             let label = index.map(|i| choices[i].label).unwrap_or_else(|| {
                 if key == "game.language" { language(value.as_u64().unwrap_or(0) as usize) } else { "Auto" }
@@ -159,7 +147,7 @@ fn description(key: &str) -> Option<View> {
     HELP[key].as_str().map(|text| Text(text).font_family("Fira Sans").size(20.sp()).color(TEXT))
 }
 
-fn side_pane(data: &PanelData, row: &Row) -> Vec<View> {
+fn build_side_pane(data: &PanelData, row: &Row) -> Vec<View> {
     use PanelAction as A;
     let mut views = vec![];
     match row.kind {
@@ -186,7 +174,7 @@ fn side_pane(data: &PanelData, row: &Row) -> Vec<View> {
             return views;
         }
         Kind::Int { .. } | Kind::Percent { .. } => {
-            let props = control_for(data, row);
+            let props = build_control(data, row);
             if let Some([minus, plus]) = props.adjust {
                 views.push(option_button(data, "−", false, minus));
                 views.push(option_button(data, &props.label, true, props.press));
@@ -194,7 +182,7 @@ fn side_pane(data: &PanelData, row: &Row) -> Vec<View> {
             }
         }
         _ => {
-            for choice in choice_list(data, row) {
+            for choice in build_choice_list(data, row) {
                 views.push(option_button(data, choice.label, choice.active, choice.action));
             }
         }
@@ -225,45 +213,24 @@ fn disabled(data: &PanelData, row: &Row) -> bool {
     }
 }
 
-pub(super) fn settings_view(data: &PanelData, tab_index: usize) -> View {
-    let first = usize::from(!data.prelaunch);
-    let index = tab_index.clamp(first, TABS.len() - 1);
-    let tabs = TABS.iter().enumerate().skip(first).map(|(tab, info)| {
-        (info.name, Panel::Settings { tab }.into())
-    }).collect();
-    let strip = tab_strip(data, index - first, tabs);
-    let mut left = vec![];
-    let mut available = vec![];
-    for section in TABS[index].sections {
-        if !section.title.is_empty() { left.push(section_title(section.title)); }
-        for row in section.rows.iter().filter(|row| visible(data, row)) {
-            let props = control_for(data, row);
-            let disabled = disabled(data, row);
-            if !disabled { available.push(row); }
-            left.push(control(data, row.label.into(), props.label, disabled, props.modified, props.press, props.adjust));
-        }
-    }
-    let index = data.selection().min(available.len().saturating_sub(1));
-    let right = available.get(index).map_or_else(Vec::new, |row| side_pane(data, row));
-    window(data, strip, panes(data, left, right))
-}
+pub(super) use console_ui::settings::settings_view;
 
 pub(super) fn tuner_view(data: &PanelData, key: &str) -> View {
-    let row = row_for(key).expect("registered graphics setting");
-    let props = control_for(data, row);
-    let [minus, plus] = props.adjust.expect("stepped graphics setting");
-    let compact = data.dp_size.1 <= 800.;
-    let pad = if data.dp_size.0 <= 768. { 16 } else if compact { 48 } else { 64 };
-    let mut items = vec![stepper(data, row.label, props.label, minus, plus)];
-    items.extend(description(key));
-    items.push(Box(Modifier::new().fill_max_width().height(1.dp()).background(BORDER)));
-    items.push(row_button("Back".into(), String::new(), false, data, PanelAction::ClosePanel));
-    let body = Column(Modifier::new().width(data.dp_size.0.min(1216.).dp())
-        .gap(if compact {16.dp()} else {24.dp()}).padding_values(PaddingValues {
-            left: pad.dp(), right: pad.dp(), top: 24.dp(), bottom: 24.dp(),
-        })).child(items);
-    let gradient = repose_core::LinearGradient::vertical(Color(0,0,0,0), Color(21,22,16,242));
-    let overlay = Box(Modifier::new().fill_max_width().min_height((data.dp_size.1 * if compact {0.38} else {0.45}).dp())
-        .content_alignment(Alignment::BottomCenter).background_brush(gradient).alpha(data.window_alpha())).child(body);
-    Box(Modifier::new().fill_max_size().content_alignment(Alignment::BottomCenter).clickable().focusable(false)).child(overlay)
+    console_ui::settings::tuner_view(data, row_for(key).expect("registered graphics setting"))
+}
+
+impl SettingsHost for PanelData {
+    fn get(&self, key: &str) -> Option<Value> { setting_get(self, key).cloned() }
+    fn default_value(&self, key: &str) -> Option<Value> { DEFAULTS.get(key).cloned() }
+    fn initial(&self, key: &str) -> Option<Value> { self.initial.get(key).cloned() }
+    fn tab_count(&self) -> usize { TABS.len() }
+    fn tab(&self, index: usize) -> &'static Tab { &TABS[index] }
+    fn tab_action(&self, index: usize) -> PanelAction { Panel::Settings { tab: index }.into() }
+    fn first_tab(&self) -> usize { usize::from(!self.prelaunch) }
+    fn row_visible(&self, row: &Row) -> bool { visible(self, row) }
+    fn row_disabled(&self, row: &Row) -> bool { disabled(self, row) }
+    fn choice_list(&self, row: &Row) -> Vec<Choice<PanelAction>> { build_choice_list(self, row) }
+    fn control_for(&self, row: &Row) -> Control<PanelAction> { build_control(self, row) }
+    fn side_pane(&self, row: &Row) -> Vec<View> { build_side_pane(self, row) }
+    fn description(&self, key: &str) -> Option<View> { description(key) }
 }
