@@ -1721,7 +1721,11 @@ impl Host {
                 insets.bottom.round() as i32,
             );
         }
-        repose_core::request_frame();
+        if self.prelaunch || self.editor.is_some() || self.panel_data.menu_open || self.panel_data.panel.is_some()
+            || self.panel_data.modal.is_some() || !self.core_initialized
+        {
+            repose_core::request_frame();
+        }
         let scale = ui::density(sched);
         #[cfg(feature = "recko-shared")]
         if matches!(self.panel_data.panel, Some(gameui::Panel::Settings { .. } | gameui::Panel::Tuner(_))) {

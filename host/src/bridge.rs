@@ -252,6 +252,7 @@ fn dump_shot_if_due(width: u32, height: u32, rgba: &[u8]) {
 
 extern "C" fn frame_callback() {
     crate::overlay::game_frame();
+    repose_core::request_frame();
     let mut context = TOUCH_CONTEXT.lock().unwrap();
     context.menu = unsafe { ffi::menu_active() };
     context.aiming = unsafe { ffi::is_aiming() };
