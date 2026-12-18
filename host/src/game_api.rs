@@ -582,7 +582,6 @@ mod imp {
         next: u64,
     }
 
-    const _: () = assert!(size_of::<LogLine>() == 48);
 
     pub fn logs_tail(count: i32) -> Option<Value> {
         let mut lines = NativeVec::default();

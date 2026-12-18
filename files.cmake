@@ -1421,6 +1421,7 @@ set(DUSK_FILES
         src/dusk/OSThread.cpp
         src/dusk/achievements.cpp
         src/dusk/action_bindings.cpp
+        src/dusk/host_bridge.cpp
         src/dusk/action_bindings.h
         src/dusk/archive.cpp
         src/dusk/archive.hpp

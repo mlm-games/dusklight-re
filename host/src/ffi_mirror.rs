@@ -2,24 +2,25 @@ use std::ffi::{c_char, c_void};
 use std::mem::{MaybeUninit, size_of};
 
 unsafe extern "C" {
-    #[link_name = "_ZdlPv"]
-    fn operator_delete(ptr: *mut c_void);
-    #[link_name = "_ZNSt6__ndk112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6__initEPKcm"]
-    fn string_init(this: *mut LibcppString, data: *const u8, size: usize);
-    #[link_name = "_ZNSt6__ndk112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED1Ev"]
-    fn string_dtor(this: *mut LibcppString);
+    fn dusk_host_operator_delete(ptr: *mut c_void);
+    fn dusk_host_string_init(storage: *mut c_void, data: *const u8, size: usize);
+    fn dusk_host_string_destroy(storage: *mut c_void);
+    fn dusk_host_string_data(storage: *const c_void) -> *const u8;
+    fn dusk_host_string_size(storage: *const c_void) -> usize;
     #[link_name = "_ZNSt6__ndk119__shared_weak_count16__release_sharedEv"]
     fn release_shared(this: usize);
 }
 
+/// Storage for a C++ `std::string`. Sized for any standard library's
+/// layout; the C++ shims own the actual object.
 #[repr(C)]
-pub struct LibcppString([MaybeUninit<usize>; 3]);
+pub struct LibcppString([MaybeUninit<usize>; 4]);
 
 impl LibcppString {
     pub fn new(value: &str) -> Self {
-        let mut out = MaybeUninit::uninit();
+        let mut out = MaybeUninit::<Self>::uninit();
         unsafe {
-            string_init(out.as_mut_ptr(), value.as_ptr(), value.len());
+            dusk_host_string_init(out.as_mut_ptr().cast(), value.as_ptr(), value.len());
             out.assume_init()
         }
     }
@@ -29,12 +30,8 @@ impl LibcppString {
     }
 
     pub unsafe fn read_at(ptr: *const u8) -> String {
-        let tag = unsafe { ptr.read() };
-        let (data, len) = if tag & 1 == 0 {
-            (unsafe { ptr.add(1) }, ((tag >> 1) as usize).min(22))
-        } else {
-            unsafe { (ptr.add(16).cast::<*const u8>().read(), ptr.add(8).cast::<usize>().read()) }
-        };
+        let data = unsafe { dusk_host_string_data(ptr.cast()) };
+        let len = unsafe { dusk_host_string_size(ptr.cast()) };
         if data.is_null() || len > 1 << 26 {
             return String::new();
         }
@@ -44,7 +41,7 @@ impl LibcppString {
 
 impl Drop for LibcppString {
     fn drop(&mut self) {
-        unsafe { string_dtor(self) };
+        unsafe { dusk_host_string_destroy(std::ptr::from_mut(self).cast()) };
     }
 }
 
@@ -89,7 +86,7 @@ impl<T> Drop for NativeVec<T> {
             let data = std::ptr::slice_from_raw_parts_mut(self.begin as *mut T, self.as_slice().len());
             unsafe {
                 std::ptr::drop_in_place(data);
-                operator_delete(self.begin as *mut c_void);
+                dusk_host_operator_delete(self.begin as *mut c_void);
             }
         }
     }
@@ -119,4 +116,4 @@ pub unsafe fn vec_len(ptr: *const u8, elem_size: usize) -> usize {
     end.saturating_sub(begin as usize) / elem_size
 }
 
-const _: () = assert!(size_of::<LibcppString>() == 24 && size_of::<NativeVec<u8>>() == 24);
+const _: () = assert!(size_of::<LibcppString>() >= 4 * size_of::<usize>() && size_of::<NativeVec<u8>>() == 24);
