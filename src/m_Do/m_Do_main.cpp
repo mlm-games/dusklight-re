@@ -216,6 +216,10 @@ bool launchUILoop() {
     return dusk::IsRunning;
 }
 
+#ifdef DUSK_RECKO_HOST_LINKED
+extern "C" bool dusk_host_frame();
+#endif
+
 void main01(void) {
     OS_REPORT("\x1b[m");
 
