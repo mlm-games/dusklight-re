@@ -463,6 +463,11 @@ pub fn init(width: u32, height: u32, disc: &std::path::Path) {
         }
     }
     let config = crate::preferences::snapshot();
+    #[cfg(feature = "recko-shared")]
+    if config["backend.rawVertices"] == true {
+        recko_gxapi::cabi::recko_gx_set_raw_vertices(true);
+        log::info!("host: raw vertex decode enabled");
+    }
     let disc = disc.to_string_lossy().into_owned();
     FINISHED.store(false, Ordering::Release);
     STOP.store(false, Ordering::Release);

@@ -140,6 +140,7 @@
   "backend.isoPath": "",
   "backend.isoVerification": 0,
   "backend.graphicsBackend": "auto",
+  "backend.rawVertices": false,
   "backend.skipPreLaunchUI": false,
   "backend.showPipelineCompilation": true,
   "backend.wasPresetChosen": false,
