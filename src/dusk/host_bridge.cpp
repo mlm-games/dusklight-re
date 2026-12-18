@@ -4,10 +4,12 @@
 // directly. These shims keep the ABI knowledge on the C++ side so the same
 // Rust code works with libc++ (Android) and libstdc++ (desktop).
 
+#include "d/d_msg_object.h"
 #include "dusk/commands.hpp"
 #include "dusk/mod_loader.hpp"
 #include "dusk/mods/log_buffer.hpp"
 #include "dusk/mods/svc/save.hpp"
+#include "dusk/ui/icon_provider.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -183,6 +185,53 @@ const char* dusk_host_command_history_at(void* state, std::size_t index, std::si
   const auto& entry = static_cast<dusk::CommandState*>(state)->history[index];
   *len = entry.size();
   return entry.data();
+}
+
+namespace {
+
+thread_local std::string g_ui_string;
+thread_local std::optional<dusk::ui::IconPixels> g_ui_icon;
+
+const char* store_ui_string(std::string value, std::size_t* len) {
+  g_ui_string = std::move(value);
+  *len = g_ui_string.size();
+  return g_ui_string.data();
+}
+
+} // namespace
+
+bool dusk_host_talking() {
+  return dMsgObject_isTalkNowCheck();
+}
+
+const char* dusk_host_midna_icon_source(std::size_t* len) {
+  return store_ui_string(dusk::ui::midna_icon_source(), len);
+}
+
+const char* dusk_host_item_icon_source(int32_t control, std::size_t* len) {
+  return store_ui_string(dusk::ui::item_icon_source_for_button(static_cast<dusk::ui::Control>(control)), len);
+}
+
+const char* dusk_host_item_count_label(int32_t control, std::size_t* len) {
+  return store_ui_string(dusk::ui::item_count_label_for_button(static_cast<dusk::ui::Control>(control)), len);
+}
+
+bool dusk_host_icon_rgba(
+    const char* source,
+    std::size_t len,
+    const uint8_t** pixels,
+    std::size_t* bytes,
+    int32_t* width,
+    int32_t* height) {
+  g_ui_icon = dusk::ui::icon_rgba_for_source(std::string(source, len));
+  if (!g_ui_icon) {
+    return false;
+  }
+  *pixels = g_ui_icon->rgba.data();
+  *bytes = g_ui_icon->rgba.size();
+  *width = g_ui_icon->width;
+  *height = g_ui_icon->height;
+  return true;
 }
 
 void dusk_host_run_command(

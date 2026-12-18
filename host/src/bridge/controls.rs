@@ -1,4 +1,3 @@
-use crate::ffi_mirror::LibcppString;
 use crate::game_api;
 use crate::touch::{TouchRect, TouchSnapshot};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -27,16 +26,14 @@ unsafe extern "C" {
     fn event_running() -> i32;
     #[link_name = "_Z26dComIfGp_getMsgObjectClassv"]
     fn message() -> *const u8;
-    #[link_name = "_Z25dMsgObject_isTalkNowCheckv"]
-    fn talking() -> bool;
+    fn dusk_host_talking() -> bool;
     #[link_name = "_Z17dComIfGp_getEventv"]
     fn event() -> *const u8;
     #[link_name = "_Z27dComIfGp_checkPlayerStatus0ij"]
     fn player_status(player: i32, mask: u32) -> u32;
     #[link_name = "_Z23dMeter2Info_isUseButtoni"]
     fn use_button(mask: i32) -> bool;
-    #[link_name = "_ZN4dusk2ui27item_count_label_for_buttonENS0_7ControlE"]
-    fn count_label(control: i32) -> LibcppString;
+    fn dusk_host_item_count_label(control: i32, len: *mut usize) -> *const std::ffi::c_char;
     #[link_name = "_ZN4dusk2ui24item_oil_fill_for_buttonENS0_7ControlE"]
     fn oil(control: i32) -> OptionalFill;
     #[link_name = "_ZN13mDoGph_gInf_c7m_minXFE"]
@@ -129,7 +126,7 @@ fn visible_controls(aiming: bool) -> (TouchSnapshot, [bool; 4]) {
         let active = !player.is_null() && !FADER.is_null() && FADER.add(8).cast::<i32>().read() == 1 && FADING == 0
             && (heap == 0 || heap == 5 || (wheel && heap == 1)) && (paused() == 0 || wheel)
             && message_status() == 0 && next_stage() == 0 && overlay_request() == 0
-            && event_running() == 0 && (message().is_null() || !talking());
+            && event_running() == 0 && (message().is_null() || !dusk_host_talking());
         let event = event();
         snap.ctrl_visible[11] = !event.is_null() && event.add(0x129).read() == 1
             && !event.add(0x150).cast::<*const u8>().read().is_null()
@@ -167,7 +164,13 @@ pub fn update(aiming: bool) {
             if fill.engaged { snap.oil[i] = unsafe { fill.value.assume_init() }.clamp(0., 1.); }
         }
         if i == 1 || i == 2 {
-            let text = unsafe { count_label(i as i32 + 1) }.text();
+            let mut len = 0usize;
+            let ptr = unsafe { dusk_host_item_count_label(i as i32 + 1, &mut len) };
+            let text = if ptr.is_null() || len > 1 << 26 {
+                String::new()
+            } else {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }).into_owned()
+            };
             let len = text.len().min(15);
             snap.count[i - 1][..len].copy_from_slice(&text.as_bytes()[..len]);
         }

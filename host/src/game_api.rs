@@ -849,29 +849,26 @@ mod imp {
     // ------------------------------------------------------------------
 
     unsafe extern "C" {
-        #[link_name = "_ZN4dusk2ui27item_icon_source_for_buttonENS0_7ControlE"]
-        fn icon_source_for_button(control: i32) -> LibcppString;
-        #[link_name = "_ZN4dusk2ui17midna_icon_sourceEv"]
-        fn midna_icon_source() -> LibcppString;
+        fn dusk_host_midna_icon_source(len: *mut usize) -> *const c_char;
+        fn dusk_host_item_icon_source(control: i32, len: *mut usize) -> *const c_char;
         #[link_name = "_ZN4dusk2ui19midna_icon_revisionEv"]
         fn midna_icon_revision() -> u64;
-        #[link_name = "_ZN4dusk2ui20icon_rgba_for_sourceERKNSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE"]
-        fn icon_rgba_for_source(source: *const LibcppString) -> IconPixelsOptional;
+        fn dusk_host_icon_rgba(
+            source: *const c_char,
+            len: usize,
+            pixels: *mut *const u8,
+            bytes: *mut usize,
+            width: *mut i32,
+            height: *mut i32,
+        ) -> bool;
     }
 
-    #[repr(C)]
-    struct IconPixels {
-        width: i32,
-        height: i32,
-        rgba: NativeVec<u8>,
+    fn ui_string(ptr: *const c_char, len: usize) -> String {
+        if ptr.is_null() || len > 1 << 26 {
+            return String::new();
+        }
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }).into_owned()
     }
-
-    #[repr(C)]
-    struct IconPixelsOptional {
-        pixels: std::mem::MaybeUninit<IconPixels>,
-        engaged: bool,
-    }
-    const _: () = assert!(std::mem::size_of::<IconPixelsOptional>() == 40);
 
     fn fnv_hash_source(source: &str) -> u64 {
         let mut hash = 1469598103934665603u64;
@@ -882,26 +879,52 @@ mod imp {
         hash
     }
 
-    pub fn icon_source(which: u32) -> Option<(LibcppString, u64)> {
-        let source = match which {
-            0..=2 => unsafe { icon_source_for_button(which as i32 + 1) },
-            3 => unsafe { midna_icon_source() },
-            _ => return None,
+    pub fn icon_source(which: u32) -> Option<(String, u64)> {
+        let mut len = 0usize;
+        let ptr = unsafe {
+            match which {
+                0..=2 => dusk_host_item_icon_source(which as i32 + 1, &mut len),
+                3 => dusk_host_midna_icon_source(&mut len),
+                _ => return None,
+            }
         };
-        let name = source.text();
-        if name.is_empty() { return None; }
-        let revision = if which == 3 { unsafe { midna_icon_revision() } } else { fnv_hash_source(&name) };
-        Some((source, revision))
-    }
-
-    pub fn touch_icon(source: &LibcppString, revision: u64) -> Option<(u64, u32, u32, Vec<u8>)> {
-        let result = unsafe { icon_rgba_for_source(source) };
-        if !result.engaged { return None; }
-        let IconPixels { width, height, rgba } = unsafe { result.pixels.assume_init() };
-        if width <= 0 || height <= 0 || rgba.as_slice().len() != width as usize * height as usize * 4 {
+        let name = ui_string(ptr, len);
+        if name.is_empty() {
             return None;
         }
-        Some((revision, width as u32, height as u32, rgba.as_slice().to_vec()))
+        let revision = if which == 3 {
+            unsafe { midna_icon_revision() }
+        } else {
+            fnv_hash_source(&name)
+        };
+        Some((name, revision))
+    }
+
+    pub fn touch_icon(source: &str, revision: u64) -> Option<(u64, u32, u32, Vec<u8>)> {
+        let (mut pixels, mut bytes, mut width, mut height) =
+            (std::ptr::null(), 0usize, 0i32, 0i32);
+        let ok = unsafe {
+            dusk_host_icon_rgba(
+                source.as_ptr().cast(),
+                source.len(),
+                &mut pixels,
+                &mut bytes,
+                &mut width,
+                &mut height,
+            )
+        };
+        if !ok || width <= 0 || height <= 0 || pixels.is_null() {
+            return None;
+        }
+        if bytes != width as usize * height as usize * 4 {
+            return None;
+        }
+        Some((
+            revision,
+            width as u32,
+            height as u32,
+            unsafe { std::slice::from_raw_parts(pixels, bytes) }.to_vec(),
+        ))
     }
 
 }

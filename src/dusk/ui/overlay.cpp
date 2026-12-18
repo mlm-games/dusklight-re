@@ -231,6 +231,9 @@ static std::string FormatElapsedTime(OSTime ticksElapsed) {
 }
 
 Overlay::Overlay() : Document(kDocumentSource, true, DocumentScope::Overlay) {
+    if (mDocument == nullptr) {
+        return;
+    }
     mFpsCounter = mDocument->GetElementById("fps");
     mPipelineProgress = mDocument->GetElementById("pipeline-progress");
     mPipelineProgressLabel = mDocument->GetElementById("pipeline-progress-label");
