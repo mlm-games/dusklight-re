@@ -331,12 +331,11 @@ mod imp {
         fn modloader_can_uninstall(this: *const u8, loaded: *const u8) -> bool;
         #[link_name = "_ZN4dusk10runCommandENSt6__ndk117basic_string_viewIcNS0_11char_traitsIcEEEERNS_12CommandStateERKNS0_8functionIFvNS0_12basic_stringIcS3_NS0_9allocatorIcEEEEEEE"]
         fn run_command(cmd: LibcppStringView, state: *mut u8, output: *const u8);
-        #[link_name = "_ZN4dusk4mods3log10copy_sinceEmRNSt6__ndk16vectorINS1_4LineENS2_9allocatorIS4_EEEE"]
-        fn log_copy_since(since: u64, out: *mut NativeVec<LogLine>) -> LogRange;
-        #[link_name = "_ZN4dusk4mods3log3idsEv"]
-        fn log_ids() -> NativeVec<LibcppString>;
-        #[link_name = "_ZN4dusk4mods3log5clearEv"]
-        fn log_clear();
+        fn dusk_host_log_copy_since(since: u64, first: *mut u64, next: *mut u64) -> usize;
+        fn dusk_host_log_lines() -> *const DuskLogLine;
+        fn dusk_host_log_ids() -> usize;
+        fn dusk_host_log_id(index: usize, len: *mut usize) -> *const c_char;
+        fn dusk_host_log_clear();
     }
 
     fn loader_ptr() -> *mut u8 {
@@ -567,39 +566,49 @@ mod imp {
     }
 
     #[repr(C)]
-    struct LogLine {
+    struct DuskLogLine {
         seq: u64,
         time_ms: i64,
         level: i32,
         module: u16,
         source: u8,
-        message: LibcppString,
+        pad: u8,
+        message: *const u8,
+        message_len: usize,
     }
 
-    #[repr(C)]
-    struct LogRange {
-        first: u64,
-        next: u64,
+    fn log_id(index: usize) -> String {
+        let mut len = 0usize;
+        let ptr = unsafe { dusk_host_log_id(index, &mut len) };
+        if ptr.is_null() || len > 1 << 26 {
+            return String::new();
+        }
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }).into_owned()
     }
-
 
     pub fn logs_tail(count: i32) -> Option<Value> {
-        let mut lines = NativeVec::default();
-        let range = unsafe { log_copy_since(u64::MAX, &mut lines) };
-        let first = if count > 0 { range.next.saturating_sub(count as u64) } else { range.first };
-        unsafe { log_copy_since(first, &mut lines) };
-        let ids = unsafe { log_ids() };
-        Some(Value::Array(lines.as_slice().iter().map(|line| json!({
+        let (mut first, mut next) = (0u64, 0u64);
+        let available = unsafe { dusk_host_log_copy_since(u64::MAX, &mut first, &mut next) } as u64;
+        let mut first = if count > 0 { next.saturating_sub(count as u64) } else { first };
+        let line_count = if available == 0 {
+            0
+        } else {
+            unsafe { dusk_host_log_copy_since(first, &mut first, &mut next) }
+        };
+        let lines = unsafe { std::slice::from_raw_parts(dusk_host_log_lines(), line_count) };
+        let id_count = unsafe { dusk_host_log_ids() };
+        let ids: Vec<String> = (0..id_count).map(log_id).collect();
+        Some(Value::Array(lines.iter().map(|line| json!({
             "seq": line.seq,
             "timeMs": line.time_ms,
             "level": line.level,
-            "mod": ids.as_slice().get(line.module as usize).map(LibcppString::text).unwrap_or_default(),
-            "message": line.message.text(),
+            "mod": ids.get(line.module as usize).cloned().unwrap_or_default(),
+            "message": String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(line.message, line.message_len) }),
         })).collect()))
     }
 
     pub fn logs_clear() {
-        unsafe { log_clear() };
+        unsafe { dusk_host_log_clear() };
     }
 
     // ------------------------------------------------------------------
