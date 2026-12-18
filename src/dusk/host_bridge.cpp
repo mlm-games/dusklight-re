@@ -147,7 +147,7 @@ int32_t dusk_host_mod_operation_state(void* handle) {
   }
   const auto& operation = *static_cast<dusk::mods::ModOperationHandle*>(handle);
   if (!operation) {
-    return -1;
+    return -2;
   }
   return static_cast<int32_t>(operation->state);
 }

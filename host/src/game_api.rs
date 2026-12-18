@@ -457,7 +457,7 @@ mod imp {
 
         pub fn result(&self) -> Option<anyhow::Result<()>> {
             match unsafe { dusk_host_mod_operation_state(self.handle()) } {
-                -1 => Some(Err(anyhow::anyhow!("The mod loader rejected the request."))),
+                -1 | -2 => Some(Err(anyhow::anyhow!("The mod loader rejected the request."))),
                 0 => None,
                 1 => Some(Ok(())),
                 _ => {
