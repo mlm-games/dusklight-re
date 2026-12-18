@@ -252,7 +252,8 @@ fn dump_shot_if_due(width: u32, height: u32, rgba: &[u8]) {
 
 extern "C" fn frame_callback() {
     crate::overlay::game_frame();
-    repose_core::request_frame();
+    repose_core::request_frame_globally();
+    repose_platform::wake_event_loop();
     let mut context = TOUCH_CONTEXT.lock().unwrap();
     context.menu = unsafe { ffi::menu_active() };
     context.aiming = unsafe { ffi::is_aiming() };
@@ -261,8 +262,18 @@ extern "C" fn frame_callback() {
     controls::update(aiming);
     #[cfg(feature = "recko-shared")]
     {
+        static PRESENT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let started = std::time::Instant::now();
         let size = unsafe { ffi::aurora_configured_fb_size() };
         recko_gxapi::cabi::recko_gx_present(size.x, size.y);
+        let elapsed = started.elapsed().as_nanos() as u64;
+        PRESENT_NS.fetch_add(elapsed, std::sync::atomic::Ordering::Relaxed);
+        let count = FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if count % 60 == 0 {
+            let total = PRESENT_NS.swap(0, std::sync::atomic::Ordering::Relaxed);
+            log::info!("host: present {:.2} ms avg over 60", total as f64 / 60.0 / 1e6);
+        }
     }
     #[cfg(not(feature = "recko-shared"))]
     {

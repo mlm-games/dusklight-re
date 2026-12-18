@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "backend-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 dependencies = [
  "bytemuck",
  "chapa",
@@ -1693,7 +1693,7 @@ dependencies = [
 [[package]]
 name = "disasm"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 dependencies = [
  "chipi-macros",
 ]
@@ -2878,7 +2878,7 @@ dependencies = [
 [[package]]
 name = "image"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 dependencies = [
  "tracing",
  "zerocopy",
@@ -3586,7 +3586,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "memfs"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 
 [[package]]
 name = "memmap2"
@@ -4935,7 +4935,7 @@ dependencies = [
 [[package]]
 name = "recko"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 dependencies = [
  "aes",
  "bytemuck",
@@ -4970,7 +4970,7 @@ dependencies = [
 [[package]]
 name = "recko-gxapi"
 version = "0.1.0"
-source = "git+https://github.com/mlm-games/recko?rev=75175a080aaa0f34c9d41f527e747410b22c6c27#75175a080aaa0f34c9d41f527e747410b22c6c27"
+source = "git+https://github.com/mlm-games/recko?rev=b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8#b1ad7f8971b1c04dfcdc0900a9ebb3df399ac7f8"
 dependencies = [
  "backend-wgpu",
  "pollster 0.4.0",

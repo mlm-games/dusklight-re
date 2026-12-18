@@ -12,15 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#ifdef DUSK_RECKO_HOST_LINKED
-extern "C" bool dusk_host_frame();
-#ifdef __ANDROID__
-#include <android/log.h>
-#define DUSK_TRACE(...) __android_log_print(ANDROID_LOG_INFO, "DuskHosted", __VA_ARGS__)
-#else
-#define DUSK_TRACE(...) ((void)0)
-#endif
-#endif
+
 
 #include "DynamicLink.h"
 #include "JSystem/JAudio2/JASAudioThread.h"
@@ -263,9 +255,6 @@ void main01(void) {
     }
 
     OSReport("Entering Main Loop (main01)...\n");
-#ifdef DUSK_RECKO_HOST_LINKED
-    DUSK_TRACE("entering main01 loop");
-#endif
 
     dusk::game_clock::initialize();
 
@@ -334,25 +323,11 @@ void main01(void) {
 #endif
 
         if (!aurora_begin_frame()) {
-#ifdef DUSK_RECKO_HOST_LINKED
-            static int hosted_skips = 0;
-            if ((hosted_skips++ % 60) == 0) {
-                DUSK_TRACE("hosted begin_frame=false skips=%d retrace=%u", hosted_skips, VIGetRetraceCount());
-            }
-#endif
             DuskLog.debug("aurora_begin_frame returned false, skipping draw this frame");
             continue;
         }
 
         VIWaitForRetrace();
-#ifdef DUSK_RECKO_HOST_LINKED
-        {
-            static int hosted_frames = 0;
-            if ((hosted_frames++ % 60) == 0) {
-                DUSK_TRACE("hosted frame=%d retrace=%u", hosted_frames, VIGetRetraceCount());
-            }
-        }
-#endif
 
         dusk::lastFrameAuroraStats = *aurora_get_stats();
         mDoGph_gInf_c::updateRenderSize();
