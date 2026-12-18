@@ -706,11 +706,35 @@ Insets safe_area_insets(Rml::Context* context) noexcept {
     };
 }
 
-#ifndef DUSK_RECKO_HOST_LINKED
-void push_toast(Toast toast) noexcept {
-    sToasts.push_back(std::move(toast));
-}
+#ifdef DUSK_RECKO_HOST_LINKED
+struct DuskHostToast {
+    const char* type;
+    std::size_t type_len;
+    const char* title;
+    std::size_t title_len;
+    const char* content;
+    std::size_t content_len;
+    std::int64_t duration_ns;
+};
+extern "C" void dusk_host_toast(const DuskHostToast* toast);
 #endif
+
+void push_toast(Toast toast) noexcept {
+#ifdef DUSK_RECKO_HOST_LINKED
+    const DuskHostToast forwarded{
+        toast.type.data(),
+        toast.type.size(),
+        toast.title.data(),
+        toast.title.size(),
+        toast.content.data(),
+        toast.content.size(),
+        static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(toast.duration).count()),
+    };
+    dusk_host_toast(&forwarded);
+#else
+    sToasts.push_back(std::move(toast));
+#endif
+}
 
 std::deque<Toast>& get_toasts() noexcept {
     return sToasts;

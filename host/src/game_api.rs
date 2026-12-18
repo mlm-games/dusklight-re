@@ -744,12 +744,27 @@ mod imp {
         file.to_string()
     }
 
-    #[unsafe(export_name = "_ZN4dusk2ui10push_toastENS0_5ToastE")]
-    pub unsafe extern "C" fn push_toast(toast: *const u8) {
+    #[repr(C)]
+    struct DuskHostToast {
+        r#type: *const c_char,
+        type_len: usize,
+        title: *const c_char,
+        title_len: usize,
+        content: *const c_char,
+        content_len: usize,
+        duration_ns: i64,
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn dusk_host_toast(toast: *const DuskHostToast) {
         if toast.is_null() { return; }
-        let read = |off: usize| unsafe { LibcppString::read_at(toast.add(off)) };
-        let duration = unsafe { toast.add(72).cast::<i64>().read() };
-        crate::overlay::notify(read(0), read(24), read(48), std::time::Duration::from_nanos(duration.max(0) as u64));
+        let toast = unsafe { &*toast };
+        crate::overlay::notify(
+            host_string(toast.r#type, toast.type_len),
+            host_string(toast.title, toast.title_len),
+            host_string(toast.content, toast.content_len),
+            std::time::Duration::from_nanos(toast.duration_ns.max(0) as u64),
+        );
     }
 
     #[repr(C)]
