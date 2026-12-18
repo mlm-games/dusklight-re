@@ -750,3 +750,41 @@ pub fn edited_props(
     props.scale = props.scale.max(0.25);
     props
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn props() -> ControlProps {
+        ControlProps { x: 0.98, y: 0.98, w: 100.0, h: 50.0, scale: 1.0, anchor: ANCHOR_BOTTOM_RIGHT }
+    }
+
+    #[test]
+    fn corner_resize_reproduces_the_clamped_rect() {
+        let (doc_w, doc_h) = (320.0, 200.0);
+        let start_props = ControlProps { x: 0.0, y: 0.0, w: 15.0, h: 10.0, scale: 1.0, anchor: ANCHOR_TOP_LEFT };
+        let start_visual = TouchRect { l: 300.0, t: 180.0, w: 15.0, h: 10.0 };
+        let start_pointer = [start_visual.l + start_visual.w, start_visual.t + start_visual.h];
+        let pointer = [doc_w + 400.0, doc_h + 400.0];
+        let (rect, edit_props) = rect_for_edit(
+            EditHandle::BottomRight,
+            start_visual,
+            &start_props,
+            pointer,
+            start_pointer,
+            "buttonA",
+            doc_w,
+            doc_h,
+        );
+        let clamped = clamp_visual_rect("buttonA", rect, doc_w, doc_h);
+        let encoded = encode_props(
+            edited_props(EditHandle::BottomRight, clamped, edit_props),
+            clamped,
+            doc_w,
+            doc_h,
+        );
+        let resolved = resolve_layout(&encoded, doc_w, doc_h);
+        assert!((resolved.w - clamped.w).abs() < 0.5, "width {} vs {}", resolved.w, clamped.w);
+        assert!((resolved.h - clamped.h).abs() < 0.5, "height {} vs {}", resolved.h, clamped.h);
+    }
+}
