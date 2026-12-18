@@ -5,3 +5,4 @@ pub mod widgets;
 pub mod panel;
 pub mod touch;
 pub mod settings;
+pub mod transfer;

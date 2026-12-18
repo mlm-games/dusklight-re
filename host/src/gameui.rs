@@ -648,24 +648,9 @@ fn mods_view(data: &PanelData, online: bool, selected: &Option<String>) -> View 
 }
 
 fn queue_rows(data: &PanelData, rows: &mut Vec<View>) {
-    use console_host::transfer::{Action, Status::*};
-    if data.mod_queue.jobs().is_empty() { return; }
-    rows.push(section_title("Downloads"));
-    for job in data.mod_queue.jobs() {
-        let (status, actions): (String, &[_]) = match &job.status {
-            Queued => ("Queued".into(), &[Action::Pause, Action::Cancel]),
-            Running => (format!("{} / {} KiB", job.completed().div_ceil(1024), job.total.div_ceil(1024)), &[Action::Pause, Action::Cancel]),
-            Paused => ("Paused".into(), &[Action::Resume, Action::Cancel]),
-            Installing => ("Installing…".into(), &[]),
-            Installed => ("Installed".into(), &[Action::Clear]),
-            Failed(message) => (message.clone(), &[Action::Retry, Action::Clear]),
-            Canceled => ("Canceled".into(), &[Action::Retry, Action::Clear]),
-        };
-        rows.push(Text(format!("{} · {status}", job.name)).font_family("Fira Sans").size(16.sp()).color(TEXT));
-        for &action in actions {
-            rows.push(row_button(format!("{action:?}"), String::new(), false, data, PanelAction::QueueAction(job.id.clone(), action)));
-        }
-    }
+    console_ui::transfer::queue_rows(data, rows, &data.mod_queue, |id, action| {
+        PanelAction::QueueAction(id, action)
+    });
 }
 
 fn saves_view(data: &PanelData, save_name: &str, backups_open: bool) -> View {
