@@ -597,6 +597,7 @@ pub fn shutdown() {
         }
         let _ = handle.join();
         COMMANDS.lock().unwrap().clear();
+        crate::game_api::console_shutdown();
     }
 }
 

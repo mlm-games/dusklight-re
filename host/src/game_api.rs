@@ -524,23 +524,21 @@ mod imp {
 
     static CONSOLE_STATE: std::sync::LazyLock<Mutex<usize>> = std::sync::LazyLock::new(|| Mutex::new(0));
 
-    thread_local! {
-        static OUTPUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    extern "C" fn console_line(_ctx: *mut c_void, line: *const c_char, len: usize) {
+    extern "C" fn console_line(ctx: *mut c_void, line: *const c_char, len: usize) {
         let text = if line.is_null() || len > 1 << 26 {
             String::new()
         } else {
             String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(line.cast::<u8>(), len) }).into_owned()
         };
-        OUTPUT.with_borrow_mut(|lines| lines.push(text));
+        let output = unsafe { &mut *ctx.cast::<Vec<String>>() };
+        output.push(text);
     }
 
     unsafe extern "C" {
         fn dusk_host_command_state_new() -> *mut c_void;
         fn dusk_host_command_history_size(state: *mut c_void) -> usize;
         fn dusk_host_command_history_at(state: *mut c_void, index: usize, len: *mut usize) -> *const c_char;
+        fn dusk_host_command_state_free(state: *mut c_void);
         fn dusk_host_run_command(
             cmd: *const c_char,
             len: usize,
@@ -551,6 +549,7 @@ mod imp {
     }
 
     pub fn console_exec(cmd: &str) -> Vec<String> {
+        let mut output = Vec::new();
         let mut state = CONSOLE_STATE.lock().unwrap();
         if *state == 0 {
             *state = unsafe { dusk_host_command_state_new() } as usize;
@@ -561,10 +560,18 @@ mod imp {
                 cmd.len(),
                 *state as *mut c_void,
                 console_line,
-                std::ptr::null_mut(),
+                std::ptr::from_mut(&mut output).cast(),
             );
         }
-        OUTPUT.take()
+        output
+    }
+
+    /// Frees the console command state. Runs once the game thread stopped.
+    pub fn console_shutdown() {
+        let state = std::mem::take(&mut *CONSOLE_STATE.lock().unwrap());
+        if state != 0 {
+            unsafe { dusk_host_command_state_free(state as *mut c_void) };
+        }
     }
 
     pub fn console_history() -> Vec<String> {
