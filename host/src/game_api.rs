@@ -320,6 +320,8 @@ mod imp {
         fn dusk_host_mod_request_uninstall(loader: *mut u8, id: *const c_char, len: usize) -> *mut c_void;
         fn dusk_host_mod_request_reload(loader: *mut u8, id: *const c_char, len: usize) -> *mut c_void;
         fn dusk_host_mod_request_install(loader: *mut u8, path: *const c_char, len: usize) -> *mut c_void;
+        fn dusk_host_mods_initialized() -> bool;
+        fn dusk_host_mods_generation() -> u64;
         fn dusk_host_shared_release(handle: *mut c_void);
         fn dusk_host_mod_operation_state(handle: *mut c_void) -> i32;
         fn dusk_host_mod_operation_message(handle: *mut c_void, len: *mut usize) -> *const c_char;
@@ -337,19 +339,11 @@ mod imp {
     }
 
     pub fn mods_initialized() -> bool {
-        let loader = loader_ptr();
-        if loader.is_null() {
-            return false;
-        }
-        unsafe { *loader.add(153) != 0 }
+        unsafe { dusk_host_mods_initialized() }
     }
 
     pub fn mods_generation() -> u64 {
-        let loader = loader_ptr();
-        if loader.is_null() {
-            return 0;
-        }
-        unsafe { *(loader.add(144) as *const u64) }
+        unsafe { dusk_host_mods_generation() }
     }
 
     // LoadedMod offsets (see mod_loader.hpp).
@@ -616,14 +610,14 @@ mod imp {
 
     pub fn logs_tail(count: i32) -> Option<Value> {
         let (mut first, mut next) = (0u64, 0u64);
-        let available = unsafe { dusk_host_log_copy_since(u64::MAX, &mut first, &mut next) } as u64;
+        unsafe { dusk_host_log_copy_since(u64::MAX, &mut first, &mut next) };
         let mut first = if count > 0 { next.saturating_sub(count as u64) } else { first };
-        let line_count = if available == 0 {
-            0
+        let line_count = unsafe { dusk_host_log_copy_since(first, &mut first, &mut next) };
+        let lines: &[DuskLogLine] = if line_count == 0 {
+            &[]
         } else {
-            unsafe { dusk_host_log_copy_since(first, &mut first, &mut next) }
+            unsafe { std::slice::from_raw_parts(dusk_host_log_lines(), line_count) }
         };
-        let lines = unsafe { std::slice::from_raw_parts(dusk_host_log_lines(), line_count) };
         let id_count = unsafe { dusk_host_log_ids() };
         let ids: Vec<String> = (0..id_count).map(log_id).collect();
         Some(Value::Array(lines.iter().map(|line| json!({
@@ -631,7 +625,12 @@ mod imp {
             "timeMs": line.time_ms,
             "level": line.level,
             "mod": ids.get(line.module as usize).cloned().unwrap_or_default(),
-            "message": String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(line.message, line.message_len) }),
+            "message": if line.message_len == 0 {
+                String::new()
+            } else {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(line.message, line.message_len) })
+                    .into_owned()
+            },
         })).collect()))
     }
 

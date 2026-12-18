@@ -165,6 +165,14 @@ const char* dusk_host_mod_operation_message(void* handle, std::size_t* len) {
   return operation->message.data();
 }
 
+bool dusk_host_mods_initialized() {
+  return dusk::mods::ModLoader::instance().initialized();
+}
+
+uint64_t dusk_host_mods_generation() {
+  return dusk::mods::ModLoader::instance().generation();
+}
+
 void dusk_host_invalidate_save(const char* name, std::size_t len) {
   dusk::mods::svc::invalidate_save(std::string_view(name, len));
 }

@@ -147,8 +147,9 @@ fn visible_controls(aiming: bool) -> (TouchSnapshot, [bool; 4]) {
 
 pub fn update(aiming: bool) {
     if !ENABLED.load(Ordering::Relaxed) { return; }
+    let mut state = STATE.lock().unwrap();
     let (mut snap, enabled) = visible_controls(aiming);
-    let previous = STATE.lock().unwrap().icons.each_ref().map(|icon| icon.as_ref().map(|icon| icon.0));
+    let previous = state.icons.each_ref().map(|icon| icon.as_ref().map(|icon| icon.0));
     let mut changed = [None, None, None, None];
     for (i, enabled) in enabled.into_iter().enumerate() {
         if !enabled { continue; }
@@ -175,7 +176,6 @@ pub fn update(aiming: bool) {
             snap.count[i - 1][..len].copy_from_slice(&text.as_bytes()[..len]);
         }
     }
-    let mut state = STATE.lock().unwrap();
     for (slot, update) in state.icons.iter_mut().zip(changed) {
         if update.is_some() { *slot = update; }
     }
