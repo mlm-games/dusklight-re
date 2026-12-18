@@ -7,6 +7,8 @@
 #include "d/d_msg_object.h"
 #include "dusk/commands.hpp"
 #include "dusk/mod_loader.hpp"
+
+#include <vector>
 #include "dusk/mods/log_buffer.hpp"
 #include "dusk/mods/svc/save.hpp"
 #include "dusk/ui/icon_provider.hpp"
@@ -163,6 +165,71 @@ const char* dusk_host_mod_operation_message(void* handle, std::size_t* len) {
   }
   *len = operation->message.size();
   return operation->message.data();
+}
+
+struct DuskHostModInfo {
+  const char* id;
+  std::size_t id_len;
+  const char* name;
+  std::size_t name_len;
+  const char* version;
+  std::size_t version_len;
+  const char* author;
+  std::size_t author_len;
+  const char* description;
+  std::size_t description_len;
+  const char* failure_reason;
+  std::size_t failure_reason_len;
+  bool active;
+  bool load_failed;
+  bool suspended;
+  bool enabled;
+};
+
+namespace {
+
+thread_local std::vector<dusk::mods::LoadedMod*> g_host_mods;
+
+void set_str(const char** data, std::size_t* len, const std::string& value) {
+  *data = value.data();
+  *len = value.size();
+}
+
+} // namespace
+
+std::size_t dusk_host_mods_count() {
+  g_host_mods.clear();
+  for (auto& mod : dusk::mods::ModLoader::instance().mods()) {
+    g_host_mods.push_back(&mod);
+  }
+  return g_host_mods.size();
+}
+
+void* dusk_host_mod_at(std::size_t index) {
+  return index < g_host_mods.size() ? g_host_mods[index] : nullptr;
+}
+
+bool dusk_host_mod_info(const void* handle, DuskHostModInfo* out) {
+  const auto* mod = static_cast<const dusk::mods::LoadedMod*>(handle);
+  if (mod == nullptr || out == nullptr) {
+    return false;
+  }
+  set_str(&out->id, &out->id_len, mod->metadata.id);
+  set_str(&out->name, &out->name_len, mod->metadata.name);
+  set_str(&out->version, &out->version_len, mod->metadata.version);
+  set_str(&out->author, &out->author_len, mod->metadata.author);
+  set_str(&out->description, &out->description_len, mod->metadata.description);
+  set_str(&out->failure_reason, &out->failure_reason_len, mod->failureReason);
+  out->active = mod->active;
+  out->load_failed = mod->loadFailed;
+  out->suspended = mod->suspendedByProvider;
+  out->enabled = mod->is_enabled();
+  return true;
+}
+
+bool dusk_host_mod_can_uninstall(const void* handle) {
+  const auto* mod = static_cast<const dusk::mods::LoadedMod*>(handle);
+  return mod != nullptr && dusk::mods::ModLoader::instance().can_uninstall(*mod);
 }
 
 bool dusk_host_mods_initialized() {

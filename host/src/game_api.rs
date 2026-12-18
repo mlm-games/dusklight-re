@@ -325,8 +325,10 @@ mod imp {
         fn dusk_host_shared_release(handle: *mut c_void);
         fn dusk_host_mod_operation_state(handle: *mut c_void) -> i32;
         fn dusk_host_mod_operation_message(handle: *mut c_void, len: *mut usize) -> *const c_char;
-        #[link_name = "_ZNK4dusk4mods9ModLoader13can_uninstallERKNS0_9LoadedModE"]
-        fn modloader_can_uninstall(this: *const u8, loaded: *const u8) -> bool;
+        fn dusk_host_mod_can_uninstall(loaded: *const u8) -> bool;
+        fn dusk_host_mods_count() -> usize;
+        fn dusk_host_mod_at(index: usize) -> *mut c_void;
+        fn dusk_host_mod_info(loaded: *const c_void, info: *mut DuskHostModInfo) -> bool;
         fn dusk_host_log_copy_since(since: u64, first: *mut u64, next: *mut u64) -> usize;
         fn dusk_host_log_lines() -> *const DuskLogLine;
         fn dusk_host_log_ids() -> usize;
@@ -346,27 +348,6 @@ mod imp {
         unsafe { dusk_host_mods_generation() }
     }
 
-    // LoadedMod offsets (see mod_loader.hpp).
-    const LM_CVAR_ENABLED: usize = 320;
-    const LM_ACTIVE: usize = 336;
-    const LM_LOAD_FAILED: usize = 337;
-    const LM_FAILURE_REASON: usize = 344;
-    const LM_SUSPENDED: usize = 371;
-
-    fn loaded_mod_is_enabled(loaded: *const u8) -> bool {
-        let cvar = unsafe { *(loaded.add(LM_CVAR_ENABLED) as *const *const u8) };
-        if cvar.is_null() {
-            return false;
-        }
-        let layer = unsafe { *cvar.add(33) };
-        let off = match layer {
-            0 => 48,
-            1 => 49,
-            _ => 50,
-        };
-        unsafe { *cvar.add(off) != 0 }
-    }
-
     struct LoadedModInfo {
         id: String,
         name: String,
@@ -381,33 +362,73 @@ mod imp {
         ptr: *const u8,
     }
 
-    fn loaded_mods() -> Vec<LoadedModInfo> {
-        let loader = loader_ptr();
-        let mut out = Vec::new();
-        if loader.is_null() {
-            return out;
+    #[repr(C)]
+    struct DuskHostModInfo {
+        id: *const c_char,
+        id_len: usize,
+        name: *const c_char,
+        name_len: usize,
+        version: *const c_char,
+        version_len: usize,
+        author: *const c_char,
+        author_len: usize,
+        description: *const c_char,
+        description_len: usize,
+        failure_reason: *const c_char,
+        failure_reason_len: usize,
+        active: bool,
+        load_failed: bool,
+        suspended: bool,
+        enabled: bool,
+    }
+
+    fn host_string(ptr: *const c_char, len: usize) -> String {
+        if ptr.is_null() || len > 1 << 26 {
+            return String::new();
         }
-        let vec_ptr = loader;
-        let begin = unsafe { vec_begin(vec_ptr) };
-        let count = unsafe { vec_len(vec_ptr, 8) };
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }).into_owned()
+    }
+
+    fn loaded_mods() -> Vec<LoadedModInfo> {
+        let mut out = Vec::new();
+        let count = unsafe { dusk_host_mods_count() };
         for i in 0..count {
-            let slot = unsafe { begin.add(i * 8) as *const *const u8 };
-            let loaded = unsafe { *slot };
+            let loaded = unsafe { dusk_host_mod_at(i) } as *const u8;
             if loaded.is_null() {
                 continue;
             }
-            let meta = loaded;
+            let mut info = DuskHostModInfo {
+                id: std::ptr::null(),
+                id_len: 0,
+                name: std::ptr::null(),
+                name_len: 0,
+                version: std::ptr::null(),
+                version_len: 0,
+                author: std::ptr::null(),
+                author_len: 0,
+                description: std::ptr::null(),
+                description_len: 0,
+                failure_reason: std::ptr::null(),
+                failure_reason_len: 0,
+                active: false,
+                load_failed: false,
+                suspended: false,
+                enabled: false,
+            };
+            if !unsafe { dusk_host_mod_info(loaded.cast(), &mut info) } {
+                continue;
+            }
             out.push(LoadedModInfo {
-                id: unsafe { LibcppString::read_at(meta) },
-                name: unsafe { LibcppString::read_at(meta.add(24)) },
-                version: unsafe { LibcppString::read_at(meta.add(48)) },
-                author: unsafe { LibcppString::read_at(meta.add(72)) },
-                description: unsafe { LibcppString::read_at(meta.add(96)) },
-                active: unsafe { *loaded.add(LM_ACTIVE) != 0 },
-                load_failed: unsafe { *loaded.add(LM_LOAD_FAILED) != 0 },
-                failure_reason: unsafe { LibcppString::read_at(loaded.add(LM_FAILURE_REASON)) },
-                enabled: loaded_mod_is_enabled(loaded),
-                suspended: unsafe { *loaded.add(LM_SUSPENDED) != 0 },
+                id: host_string(info.id, info.id_len),
+                name: host_string(info.name, info.name_len),
+                version: host_string(info.version, info.version_len),
+                author: host_string(info.author, info.author_len),
+                description: host_string(info.description, info.description_len),
+                active: info.active,
+                load_failed: info.load_failed,
+                failure_reason: host_string(info.failure_reason, info.failure_reason_len),
+                enabled: info.enabled,
+                suspended: info.suspended,
                 ptr: loaded,
             });
         }
@@ -433,7 +454,7 @@ mod imp {
                     "failureReason": m.failure_reason,
                     "enabled": m.enabled,
                     "suspended": m.suspended,
-                    "canUninstall": unsafe { modloader_can_uninstall(loader, m.ptr) },
+                    "canUninstall": unsafe { dusk_host_mod_can_uninstall(m.ptr) },
                 })
             })
             .collect();
