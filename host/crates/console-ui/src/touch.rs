@@ -760,6 +760,32 @@ mod tests {
     }
 
     #[test]
+    fn double_tap_latches_then_restarts_the_window() {
+        let now = Instant::now();
+        let press = |target: &mut Target, at: Instant| target.press(0, false, at);
+        let release = |target: &mut Target, start: Instant, at: Instant| {
+            target.release(Press { id: 0, start, sampled: false, held: false }, at)
+        };
+
+        let mut target = Target::default();
+        press(&mut target, now);
+        assert!(target.active(), "the first press holds the control");
+        release(&mut target, now, now);
+        assert!(!target.active());
+
+        let second = now + Duration::from_millis(100);
+        press(&mut target, second);
+        assert!(target.manual, "a second press inside the window latches it");
+        release(&mut target, second, second);
+        assert!(target.active(), "a latched control stays active after release");
+
+        let third = now + Duration::from_millis(200);
+        press(&mut target, third);
+        assert!(!target.active(), "the next press unlatches it");
+        assert!(target.last_tap.is_none(), "and the double-tap window restarts");
+    }
+
+    #[test]
     fn corner_resize_reproduces_the_clamped_rect() {
         let (doc_w, doc_h) = (320.0, 200.0);
         let start_props = ControlProps { x: 0.0, y: 0.0, w: 15.0, h: 10.0, scale: 1.0, anchor: ANCHOR_TOP_LEFT };
