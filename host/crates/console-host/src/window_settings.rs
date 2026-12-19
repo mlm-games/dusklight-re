@@ -20,7 +20,7 @@ impl WindowSettings {
         let mut fields = text.split_whitespace();
         let width = fields.next()?.parse().ok()?;
         let height = fields.next()?.parse().ok()?;
-        if width == 0 || height == 0 {
+        if !(320..=16384).contains(&width) || !(240..=16384).contains(&height) {
             return None;
         }
         Some((width, height))
@@ -30,10 +30,20 @@ impl WindowSettings {
         if width == 0 || height == 0 {
             return;
         }
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let Some(parent) = self.path.parent() else { return };
+        let _ = fs::create_dir_all(parent);
+        let temp = self.path.with_extension("txt.tmp");
+        if fs::write(&temp, format!("{width} {height}\n")).is_err() {
+            return;
         }
-        let _ = fs::write(&self.path, format!("{width} {height}\n"));
+        if let Ok(file) = fs::File::open(&temp) {
+            let _ = file.sync_all();
+        }
+        if fs::rename(&temp, &self.path).is_ok()
+            && let Ok(dir) = fs::File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
     }
 
     pub fn enabled(fallback: bool) -> bool {

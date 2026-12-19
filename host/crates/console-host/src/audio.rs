@@ -26,6 +26,7 @@ impl Drop for Stream {
 pub struct Output {
     stream: Option<Arc<Mutex<Stream>>>,
     retry: Option<Instant>,
+    fill: Arc<RwLock<Option<fn(&mut [f32], u16)>>>,
 }
 
 static CURRENT: Mutex<Weak<Mutex<Stream>>> = Mutex::new(Weak::new());
@@ -64,6 +65,7 @@ impl Output {
             self.stop();
             return;
         };
+        *self.fill.write().unwrap() = Some(fill);
         if let Some(current) = &self.stream {
             let stream = current.lock().unwrap();
             if stream.output.channels() == channels && stream.output.sample_rate() == sample_rate { return; }
@@ -73,9 +75,14 @@ impl Output {
         self.retry = Some(Instant::now() + Duration::from_secs(2));
         let active = Arc::new(RwLock::new(false));
         let running = active.clone();
+        let current_fill = self.fill.clone();
         let output = AudioOutput::new(channels, sample_rate, move |samples| {
             let Ok(enabled) = running.try_read() else { samples.fill(0.); return };
-            if *enabled && !paused() { fill(samples, channels); } else { samples.fill(0.); }
+            let Ok(fill) = current_fill.try_read() else { samples.fill(0.); return };
+            match *fill {
+                Some(fill) if *enabled && !paused() => fill(samples, channels),
+                _ => samples.fill(0.),
+            }
         });
         match output {
             Ok(output) if output.channels() == channels && output.sample_rate() == sample_rate => {
